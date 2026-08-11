@@ -12,10 +12,18 @@ let token = null
 const authed = () => ({ Authorization: `Bearer ${token}` })
 
 async function connect() {
-  const { client_id: CLIENT_ID } = await (await fetch(api('/api/config'))).json()
+  const cfg = await (await fetch(api('/api/config'))).json()
+  const CLIENT_ID = cfg.client_id
+  const REDIRECT_URI = cfg.redirect_uri
   if (!CLIENT_ID) throw new Error('DISCORD_CLIENT_ID is not set on the server')
   const sdk = new DiscordSDK(CLIENT_ID)
   await sdk.ready()
+  // Deliberately no redirect_uri here. The embedded SDK uses Discord's RPC
+  // OAuth2 flow, which rejects any redirect you pass it ("Redirect URI cannot
+  // be used in the RPC OAuth2 Authorization flow") but still requires one to be
+  // registered so it has something to default to. Omitting it makes Discord
+  // fall back to the first entry under OAuth2 -> Redirects, which must be
+  // https://127.0.0.1. Registered but never sent.
   const { code } = await sdk.commands.authorize({
     client_id: CLIENT_ID,
     response_type: 'code',

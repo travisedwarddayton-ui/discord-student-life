@@ -23,6 +23,24 @@ app = FastAPI(title="accelerator-rag", version="0.1.0")
 
 
 @app.middleware("http")
+async def trace(request, call_next):
+    """Record who is actually calling. Client IP alone cannot distinguish
+    Discord's proxy from a browser on the same machine, and that distinction is
+    the whole diagnosis when an Activity renders blank."""
+    h = request.headers
+    print(
+        f"[trace] {request.method} {request.url.path}"
+        f" ua={h.get('user-agent', '-')[:60]!r}"
+        f" origin={h.get('origin', '-')}"
+        f" referer={h.get('referer', '-')[:80]}"
+        f" xff={h.get('x-forwarded-for', '-')}"
+        f" host={h.get('host', '-')}",
+        flush=True,
+    )
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def allow_discord_frame(request, call_next):
     response = await call_next(request)
     # Activities are iframed by the Discord client; an X-Frame-Options of DENY or
@@ -65,19 +83,24 @@ async def health():
 
 @app.get("/api/config")
 async def client_config():
-    import os
-    return {"client_id": os.environ.get("DISCORD_CLIENT_ID", "")}
+    return {
+        "client_id": config.DISCORD_CLIENT_ID,
+        "redirect_uri": config.DISCORD_REDIRECT_URI,
+    }
 
 
 @app.post("/api/token")
 async def token(payload: dict):
     """Exchange the Activity's authorize code for an access token. The client
-    secret stays server-side."""
-    import os
+    secret stays server-side.
+
+    No redirect_uri is sent, matching the authorize call: the RPC flow never
+    supplied one, so echoing a value here would fail the consistency check.
+    """
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.post("https://discord.com/api/oauth2/token", data={
-            "client_id": os.environ.get("DISCORD_CLIENT_ID", ""),
-            "client_secret": os.environ.get("DISCORD_CLIENT_SECRET", ""),
+            "client_id": config.DISCORD_CLIENT_ID,
+            "client_secret": config.DISCORD_CLIENT_SECRET,
             "grant_type": "authorization_code",
             "code": payload.get("code", ""),
         })

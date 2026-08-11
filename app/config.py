@@ -51,6 +51,14 @@ RETRIEVE_K = int(os.environ.get("ACC_RETRIEVE_K", "8"))
 
 PORT = int(os.environ.get("ACC_PORT", "8151"))
 
+# --- discord -----------------------------------------------------------------
+DISCORD_CLIENT_ID = os.environ.get("DISCORD_CLIENT_ID", "")
+DISCORD_CLIENT_SECRET = os.environ.get("DISCORD_CLIENT_SECRET", "")
+# The SDK never navigates here, but Discord still validates the value on both
+# the authorize call and the token exchange, and it must be registered under
+# OAuth2 -> Redirects in the Developer Portal.
+DISCORD_REDIRECT_URI = os.environ.get("DISCORD_REDIRECT_URI", "https://127.0.0.1")
+
 
 def voyage_key() -> str:
     key = os.environ.get("VOYAGE_API_KEY", "")

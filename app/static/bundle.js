@@ -6002,24 +6002,24 @@ Ka();
 //#region node_modules/@discord/embedded-app-sdk/output/index.mjs
 var { Commands: qa } = Wn, Ja = (e) => document.getElementById(e), Ya = location.hostname.endsWith("discordsays.com"), Xa = (e) => Ya ? `/.proxy${e}` : e, Za = null, Qa = () => ({ Authorization: `Bearer ${Za}` });
 async function $a() {
-	let { client_id: e } = await (await fetch(Xa("/api/config"))).json();
-	if (!e) throw Error("DISCORD_CLIENT_ID is not set on the server");
-	let t = new va(e);
-	await t.ready();
-	let { code: n } = await t.commands.authorize({
-		client_id: e,
+	let e = await (await fetch(Xa("/api/config"))).json(), t = e.client_id;
+	if (e.redirect_uri, !t) throw Error("DISCORD_CLIENT_ID is not set on the server");
+	let n = new va(t);
+	await n.ready();
+	let { code: r } = await n.commands.authorize({
+		client_id: t,
 		response_type: "code",
 		state: "",
 		prompt: "none",
 		scope: ["identify"]
-	}), { access_token: r } = await (await fetch(Xa("/api/token"), {
+	}), { access_token: i } = await (await fetch(Xa("/api/token"), {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ code: n })
+		body: JSON.stringify({ code: r })
 	})).json();
-	Za = r;
-	let i = await t.commands.authenticate({ access_token: r });
-	Ja("who").textContent = i.user.username;
+	Za = i;
+	let a = await n.commands.authenticate({ access_token: i });
+	Ja("who").textContent = a.user.username;
 }
 async function eo() {
 	let { documents: e } = await (await fetch(Xa("/api/documents"), { headers: Qa() })).json();
