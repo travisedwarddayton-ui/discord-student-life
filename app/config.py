@@ -17,6 +17,16 @@ T_DOCUMENTS = "acc_documents"
 T_CHUNKS = "acc_chunks"
 T_JOBS = "acc_jobs"
 T_CATALOG = "acc_catalog"
+# Course structure, mirroring LMSCourse -> LMSAssignment -> LMSResource from the
+# Accelerator's LMS-synced model. Here it is derived from an uploaded syllabus
+# rather than pulled from Populi/Brightspace.
+T_COURSES = "acc_courses"
+T_ASSIGNMENTS = "acc_assignments"
+T_LINKS = "acc_reading_links"
+
+# Confidence below which a reading is left unfiled rather than guessed into an
+# assignment. Filing a reading under the wrong week is worse than not filing it.
+LINK_MIN_CONFIDENCE = float(os.environ.get("ACC_LINK_MIN_CONFIDENCE", "0.55"))
 
 # --- embedding ---------------------------------------------------------------
 # voyage-3-large @ 2048 matches the dim the Apostles lakehouse migration settled
@@ -50,6 +60,12 @@ MAX_UPLOAD_BYTES = int(os.environ.get("ACC_MAX_UPLOAD_BYTES", str(40 * 1024 * 10
 RETRIEVE_K = int(os.environ.get("ACC_RETRIEVE_K", "8"))
 
 PORT = int(os.environ.get("ACC_PORT", "8151"))
+
+# --- upstream app ------------------------------------------------------------
+# The existing server-rendered Accelerator UI. Proxied through app/shim.py so the
+# Activity serves the real Course -> Assignment -> Reading screens instead of a
+# second implementation. Blank disables the mount.
+UPSTREAM_APP = os.environ.get("ACC_UPSTREAM_APP", "http://localhost:8091")
 
 # --- discord -----------------------------------------------------------------
 DISCORD_CLIENT_ID = os.environ.get("DISCORD_CLIENT_ID", "")

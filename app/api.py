@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import answer, config, extract, graph, store
+from . import answer, config, extract, graph, shim, store
 
 STATIC = pathlib.Path(__file__).parent / "static"
 
@@ -69,7 +69,7 @@ async def tenant(authorization: str = Header(default="")) -> str:
     return f"discord:{r.json()['id']}"
 
 
-@app.get("/health")
+@app.get("/acc/health")
 async def health():
     conn = store.db()
     return {
@@ -81,7 +81,7 @@ async def health():
     }
 
 
-@app.get("/api/config")
+@app.get("/acc/api/config")
 async def client_config():
     return {
         "client_id": config.DISCORD_CLIENT_ID,
@@ -89,7 +89,7 @@ async def client_config():
     }
 
 
-@app.post("/api/token")
+@app.post("/acc/api/token")
 async def token(payload: dict):
     """Exchange the Activity's authorize code for an access token. The client
     secret stays server-side.
@@ -109,7 +109,7 @@ async def token(payload: dict):
     return {"access_token": r.json()["access_token"]}
 
 
-@app.post("/api/upload")
+@app.post("/acc/api/upload")
 async def upload(file: UploadFile = File(...), tenant_id: str = Depends(tenant)):
     data = await file.read()
     if not data:
@@ -123,7 +123,7 @@ async def upload(file: UploadFile = File(...), tenant_id: str = Depends(tenant))
     return await graph.ingest(tenant_id, file.filename or "untitled", mime, data)
 
 
-@app.get("/api/documents")
+@app.get("/acc/api/documents")
 async def documents(tenant_id: str = Depends(tenant)):
     return {"documents": [{
         "doc_id": d["doc_id"], "filename": d["filename"], "status": d["status"],
@@ -132,14 +132,14 @@ async def documents(tenant_id: str = Depends(tenant)):
     } for d in store.list_documents(tenant_id)]}
 
 
-@app.delete("/api/documents/{doc_id}")
+@app.delete("/acc/api/documents/{doc_id}")
 async def remove(doc_id: str, tenant_id: str = Depends(tenant)):
     store.delete_document(tenant_id, doc_id)
     store.refresh_catalog()
     return {"deleted": doc_id}
 
 
-@app.post("/api/ask")
+@app.post("/acc/api/ask")
 async def ask(payload: dict, tenant_id: str = Depends(tenant)):
     question = (payload.get("question") or "").strip()
     if not question:
@@ -147,7 +147,7 @@ async def ask(payload: dict, tenant_id: str = Depends(tenant)):
     return await answer.ask(tenant_id, question, payload.get("doc_ids"))
 
 
-@app.get("/api/jobs/{job_id}")
+@app.get("/acc/api/jobs/{job_id}")
 async def job(job_id: str):
     row = store.get_job(job_id)
     if not row:
@@ -155,9 +155,20 @@ async def job(job_id: str):
     return row
 
 
-@app.get("/")
-async def index():
+@app.get("/acc/overlay")
+async def overlay():
+    """The upload-and-ask panel, now a companion to the real UI rather than the
+    whole Activity."""
     return FileResponse(STATIC / "index.html")
 
 
-app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+# /static belongs to the upstream app; ours is namespaced to avoid the clash.
+app.mount("/acc-static", StaticFiles(directory=str(STATIC)), name="acc_static")
+# Vendored copies of the CDN assets the upstream app expects, served from our
+# own origin so the sandbox CSP allows them.
+app.mount("/vendor", StaticFiles(directory=str(STATIC / "vendor")), name="vendor")
+
+# The real Course -> Assignment -> Reading UI, proxied and repaired for the
+# iframe rather than reimplemented.
+if config.UPSTREAM_APP:
+    shim.mount(app, config.UPSTREAM_APP, prefix="")

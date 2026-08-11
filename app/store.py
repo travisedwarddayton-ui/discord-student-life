@@ -78,6 +78,41 @@ JOBS = pa.schema([
     ("updated_at", pa.string()),
 ])
 
+COURSES = pa.schema([
+    ("course_id", pa.string()),     # deterministic: hash of tenant + code + title
+    ("tenant_id", pa.string()),
+    ("code", pa.string()),          # "CCEA-UH 1009X"; may be blank
+    ("title", pa.string()),
+    ("term", pa.string()),
+    ("instructor", pa.string()),
+    ("source_doc_id", pa.string()), # the syllabus this was derived from
+    ("created_at", pa.string()),
+])
+
+ASSIGNMENTS = pa.schema([
+    ("assignment_id", pa.string()),
+    ("tenant_id", pa.string()),
+    ("course_id", pa.string()),
+    ("title", pa.string()),
+    ("kind", pa.string()),          # essay | exam | reading | presentation | other
+    ("due_date", pa.string()),      # ISO date, or "" when the syllabus gave none
+    ("description", pa.string()),
+    ("ordinal", pa.int64()),        # position in the schedule, for stable sorting
+    ("source_doc_id", pa.string()),
+    ("created_at", pa.string()),
+])
+
+LINKS = pa.schema([
+    ("link_id", pa.string()),
+    ("tenant_id", pa.string()),
+    ("doc_id", pa.string()),
+    ("course_id", pa.string()),
+    ("assignment_id", pa.string()),  # "" when the reading belongs to the course at large
+    ("confidence", pa.float32()),
+    ("rationale", pa.string()),      # why this reading was filed here, in words
+    ("created_at", pa.string()),
+])
+
 CATALOG = pa.schema([
     ("entity", pa.string()), ("layer", pa.string()), ("status", pa.string()),
     ("implemented_by", pa.string()), ("grain", pa.string()), ("role", pa.string()),
@@ -89,6 +124,9 @@ _SCHEMAS = {
     config.T_CHUNKS: CHUNKS,
     config.T_JOBS: JOBS,
     config.T_CATALOG: CATALOG,
+    config.T_COURSES: COURSES,
+    config.T_ASSIGNMENTS: ASSIGNMENTS,
+    config.T_LINKS: LINKS,
 }
 
 _db = None
@@ -200,6 +238,87 @@ def record_job(job_id: str, doc_id: str, tenant_id: str, node: str,
 def get_job(job_id: str) -> dict | None:
     rows = table(config.T_JOBS).search().where(f"job_id = '{_escape(job_id)}'").limit(1).to_list()
     return rows[0] if rows else None
+
+
+# --- course structure --------------------------------------------------------
+
+def stable_id(*parts: str) -> str:
+    """Deterministic id from natural keys, so re-reading the same syllabus
+    converges on the same course and assignment rows instead of duplicating."""
+    return hashlib.sha256("\x1f".join(p.strip().lower() for p in parts).encode()).hexdigest()[:32]
+
+
+def _rows(name: str, tenant_id: str, extra: str = "") -> list[dict]:
+    tenant_id = _require(tenant_id)
+    where = f"tenant_id = '{_escape(tenant_id)}'" + (f" AND {extra}" if extra else "")
+    return table(name).search().where(where).limit(2000).to_list()
+
+
+def upsert_course(row: dict) -> None:
+    _require(row["tenant_id"])
+    t = table(config.T_COURSES)
+    t.delete(f"course_id = '{_escape(row['course_id'])}'")
+    t.add([row])
+
+
+def upsert_assignment(row: dict) -> None:
+    _require(row["tenant_id"])
+    t = table(config.T_ASSIGNMENTS)
+    t.delete(f"assignment_id = '{_escape(row['assignment_id'])}'")
+    t.add([row])
+
+
+def link_reading(row: dict) -> None:
+    _require(row["tenant_id"])
+    t = table(config.T_LINKS)
+    # One filing per (doc, assignment): re-running the classifier corrects rather
+    # than accumulates.
+    t.delete(
+        f"doc_id = '{_escape(row['doc_id'])}' "
+        f"AND assignment_id = '{_escape(row['assignment_id'])}'"
+    )
+    t.add([row])
+
+
+def list_courses(tenant_id: str) -> list[dict]:
+    return sorted(_rows(config.T_COURSES, tenant_id), key=lambda r: r.get("title") or "")
+
+
+def list_assignments(tenant_id: str, course_id: str | None = None) -> list[dict]:
+    extra = f"course_id = '{_escape(course_id)}'" if course_id else ""
+    rows = _rows(config.T_ASSIGNMENTS, tenant_id, extra)
+    # Undated work sorts last rather than first, which is what a blank string
+    # would otherwise do.
+    return sorted(rows, key=lambda r: (r.get("due_date") or "9999", int(r.get("ordinal") or 0)))
+
+
+def list_links(tenant_id: str, course_id: str | None = None,
+               assignment_id: str | None = None) -> list[dict]:
+    clauses = []
+    if course_id:
+        clauses.append(f"course_id = '{_escape(course_id)}'")
+    if assignment_id is not None:
+        clauses.append(f"assignment_id = '{_escape(assignment_id)}'")
+    return _rows(config.T_LINKS, tenant_id, " AND ".join(clauses))
+
+
+def docs_in_scope(tenant_id: str, course_id: str | None,
+                  assignment_id: str | None) -> list[str] | None:
+    """Resolve a place in the hierarchy to the documents retrieval may see.
+
+    None means unscoped (everything the tenant owns). An empty list means the
+    scope exists but holds nothing, which must stay distinct from None or a
+    question about an empty assignment would silently search the whole library.
+    """
+    if not course_id and not assignment_id:
+        return None
+    links = list_links(tenant_id, course_id, assignment_id)
+    return sorted({link["doc_id"] for link in links})
+
+
+def unfiled_documents(tenant_id: str) -> list[dict]:
+    linked = {link["doc_id"] for link in _rows(config.T_LINKS, tenant_id)}
+    return [d for d in list_documents(tenant_id) if d["doc_id"] not in linked]
 
 
 # --- catalog -----------------------------------------------------------------

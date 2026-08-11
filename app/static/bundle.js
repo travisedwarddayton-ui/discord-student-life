@@ -6002,7 +6002,7 @@ Ka();
 //#region node_modules/@discord/embedded-app-sdk/output/index.mjs
 var { Commands: qa } = Wn, Ja = (e) => document.getElementById(e), Ya = location.hostname.endsWith("discordsays.com"), Xa = (e) => Ya ? `/.proxy${e}` : e, Za = null, Qa = () => ({ Authorization: `Bearer ${Za}` });
 async function $a() {
-	let e = await (await fetch(Xa("/api/config"))).json(), t = e.client_id;
+	let e = await (await fetch(Xa("/acc/api/config"))).json(), t = e.client_id;
 	if (e.redirect_uri, !t) throw Error("DISCORD_CLIENT_ID is not set on the server");
 	let n = new va(t);
 	await n.ready();
@@ -6012,7 +6012,7 @@ async function $a() {
 		state: "",
 		prompt: "none",
 		scope: ["identify"]
-	}), { access_token: i } = await (await fetch(Xa("/api/token"), {
+	}), { access_token: i } = await (await fetch(Xa("/acc/api/token"), {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ code: r })
@@ -6022,7 +6022,7 @@ async function $a() {
 	Ja("who").textContent = a.user.username;
 }
 async function eo() {
-	let { documents: e } = await (await fetch(Xa("/api/documents"), { headers: Qa() })).json();
+	let { documents: e } = await (await fetch(Xa("/acc/api/documents"), { headers: Qa() })).json();
 	Ja("docs").innerHTML = e.length ? e.map(to).join("") : "<li class=\"empty\">No material yet</li>", Ja("ask").disabled = !e.some((e) => e.status === "ready");
 }
 function to(e) {
@@ -6048,7 +6048,7 @@ async function ro(e) {
 		let n = new FormData();
 		n.append("file", t);
 		try {
-			let e = await fetch(Xa("/api/upload"), {
+			let e = await fetch(Xa("/acc/api/upload"), {
 				method: "POST",
 				headers: Qa(),
 				body: n
@@ -6066,7 +6066,7 @@ async function io(e) {
 	t.insertAdjacentHTML("beforeend", `<div class="turn q">${no(e)}</div>`);
 	let n = document.createElement("div");
 	n.className = "turn a thinking", n.textContent = "reading your material…", t.appendChild(n), t.scrollTop = t.scrollHeight;
-	let r = await (await fetch(Xa("/api/ask"), {
+	let r = await (await fetch(Xa("/acc/api/ask"), {
 		method: "POST",
 		headers: {
 			...Qa(),
@@ -6084,7 +6084,7 @@ function ao() {
 		t.preventDefault(), e.classList.remove("over");
 	})), e.addEventListener("drop", (e) => ro(e.dataTransfer.files)), e.addEventListener("click", () => Ja("picker").click()), Ja("picker").addEventListener("change", (e) => ro(e.target.files)), Ja("docs").addEventListener("click", async (e) => {
 		let t = e.target.closest(".del");
-		t && (await fetch(Xa(`/api/documents/${t.dataset.id}`), {
+		t && (await fetch(Xa(`/acc/api/documents/${t.dataset.id}`), {
 			method: "DELETE",
 			headers: Qa()
 		}), eo());

@@ -12,7 +12,7 @@ let token = null
 const authed = () => ({ Authorization: `Bearer ${token}` })
 
 async function connect() {
-  const cfg = await (await fetch(api('/api/config'))).json()
+  const cfg = await (await fetch(api('/acc/api/config'))).json()
   const CLIENT_ID = cfg.client_id
   const REDIRECT_URI = cfg.redirect_uri
   if (!CLIENT_ID) throw new Error('DISCORD_CLIENT_ID is not set on the server')
@@ -31,7 +31,7 @@ async function connect() {
     prompt: 'none',
     scope: ['identify'],
   })
-  const res = await fetch(api('/api/token'), {
+  const res = await fetch(api('/acc/api/token'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code }),
@@ -43,7 +43,7 @@ async function connect() {
 }
 
 async function refreshDocs() {
-  const res = await fetch(api('/api/documents'), { headers: authed() })
+  const res = await fetch(api('/acc/api/documents'), { headers: authed() })
   const { documents } = await res.json()
   $('docs').innerHTML = documents.length
     ? documents.map(renderDoc).join('')
@@ -80,7 +80,7 @@ async function uploadFiles(files) {
     const body = new FormData()
     body.append('file', file)
     try {
-      const res = await fetch(api('/api/upload'), { method: 'POST', headers: authed(), body })
+      const res = await fetch(api('/acc/api/upload'), { method: 'POST', headers: authed(), body })
       const out = await res.json()
       if (!res.ok) throw new Error(out.detail || 'upload failed')
     } catch (err) {
@@ -101,7 +101,7 @@ async function ask(question) {
   log.appendChild(pending)
   log.scrollTop = log.scrollHeight
 
-  const res = await fetch(api('/api/ask'), {
+  const res = await fetch(api('/acc/api/ask'), {
     method: 'POST',
     headers: { ...authed(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ question }),
@@ -132,7 +132,7 @@ function wire() {
   $('docs').addEventListener('click', async (ev) => {
     const btn = ev.target.closest('.del')
     if (!btn) return
-    await fetch(api(`/api/documents/${btn.dataset.id}`), { method: 'DELETE', headers: authed() })
+    await fetch(api(`/acc/api/documents/${btn.dataset.id}`), { method: 'DELETE', headers: authed() })
     refreshDocs()
   })
 
