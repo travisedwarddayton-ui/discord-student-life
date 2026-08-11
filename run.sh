@@ -18,16 +18,34 @@ if [ -z "${DISCORD_CLIENT_ID:-}" ]; then
 fi
 
 mkdir -p .run
-pkill -f 'uvicorn app.api:app' 2>/dev/null || true
-pkill -f "cloudflared tunnel --protocol http2 --url http://localhost:${PORT}" 2>/dev/null || true
+
+# Stop the previous run by recorded pid, never by `pkill -f`. This script's own
+# command line contains the uvicorn and cloudflared invocations below, so any
+# pattern broad enough to match them also matches the shell running this file,
+# and the restart kills itself before it can start anything. Bracketing the
+# first character does not save you: the unbracketed text is still right there
+# in the same command line.
+stop() {
+  local pidfile=".run/$1.pid"
+  [ -f "$pidfile" ] || return 0
+  local pid; pid=$(cat "$pidfile")
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -f "$pidfile"
+}
+stop service
+stop tunnel
 
 nohup "$VENV/bin/uvicorn" app.api:app --host 0.0.0.0 --port "$PORT" \
   > .run/service.log 2>&1 &
+echo $! > .run/service.pid
 
 # --protocol http2 is mandatory here: QUIC/UDP is blocked on this network and the
 # default transport registers then dies without ever serving.
 nohup cloudflared tunnel --protocol http2 --url "http://localhost:${PORT}" \
   > .run/tunnel.log 2>&1 &
+echo $! > .run/tunnel.pid
 
 for _ in $(seq 1 40); do
   URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' .run/tunnel.log | head -1)
@@ -47,4 +65,4 @@ else
 fi
 
 echo "logs: .run/{service,tunnel}.log"
-echo "stop: pkill -f 'uvicorn app.api:app'; pkill -f 'url http://localhost:${PORT}'"
+echo "stop: kill \$(cat .run/service.pid) \$(cat .run/tunnel.pid)"
