@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Study Material</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="app" class="loading">
+    <header>
+      <h1>Your material</h1>
+      <span id="who"></span>
+    </header>
+
+    <section id="left">
+      <div id="drop" tabindex="0">
+        <strong>Drop readings here</strong>
+        <span>PDF, DOCX, TXT, MD, HTML</span>
+      </div>
+      <input id="picker" type="file" multiple hidden
+             accept=".pdf,.docx,.txt,.md,.markdown,.html,.htm" />
+      <ul id="docs"><li class="empty">No material yet</li></ul>
+    </section>
+
+    <section id="right">
+      <div id="log">
+        <div class="turn a">Drop in a reading, then ask me about it. I only answer
+          from what you upload, and every claim carries a page reference.</div>
+      </div>
+      <form id="form">
+        <input id="ask" autocomplete="off" disabled
+               placeholder="Ask about your material…" />
+        <button type="submit">Ask</button>
+      </form>
+    </section>
+  </div>
+  <div id="boot">connecting to Discord…</div>
+  <script type="module" src="/static/bundle.js"></script>
+</body>
+</html>

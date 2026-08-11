@@ -1,0 +1,140 @@
+"""HTTP surface. Serves the Activity UI and the API from one origin, which keeps
+Discord's URL mapping to a single root entry.
+
+Tenancy is established here and nowhere else: the client sends the Discord
+access token it obtained in the iframe, this service asks Discord who that is,
+and the resulting user id becomes the tenant. The client never names its own
+tenant, so a crafted request cannot read another student's material.
+"""
+from __future__ import annotations
+
+import pathlib
+
+import httpx
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import answer, config, extract, graph, store
+
+STATIC = pathlib.Path(__file__).parent / "static"
+
+app = FastAPI(title="accelerator-rag", version="0.1.0")
+
+
+@app.middleware("http")
+async def allow_discord_frame(request, call_next):
+    response = await call_next(request)
+    # Activities are iframed by the Discord client; an X-Frame-Options of DENY or
+    # SAMEORIGIN anywhere in the chain blanks the page with no console error.
+    if "x-frame-options" in response.headers:
+        del response.headers["x-frame-options"]
+    response.headers["Content-Security-Policy"] = (
+        "frame-ancestors https://*.discord.com https://discord.com "
+        "https://*.discordsays.com"
+    )
+    return response
+
+
+async def tenant(authorization: str = Header(default="")) -> str:
+    """Resolve the caller to a Discord user id. Fails closed."""
+    token = authorization.removeprefix("Bearer ").strip()
+    if not token:
+        raise HTTPException(401, "missing bearer token")
+    async with httpx.AsyncClient(timeout=15) as client:
+        r = await client.get(
+            "https://discord.com/api/v10/users/@me",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    if r.status_code != 200:
+        raise HTTPException(401, "discord rejected the token")
+    return f"discord:{r.json()['id']}"
+
+
+@app.get("/health")
+async def health():
+    conn = store.db()
+    return {
+        "ok": True, "tenant_db": str(config.LANCE_DIR),
+        "tables": sorted(conn.table_names()),
+        "embed": f"{config.EMBED_MODEL}@{config.EMBED_DIM}",
+        "llm": config.LLM_MODEL,
+        "supported_uploads": extract.supported(),
+    }
+
+
+@app.get("/api/config")
+async def client_config():
+    import os
+    return {"client_id": os.environ.get("DISCORD_CLIENT_ID", "")}
+
+
+@app.post("/api/token")
+async def token(payload: dict):
+    """Exchange the Activity's authorize code for an access token. The client
+    secret stays server-side."""
+    import os
+    async with httpx.AsyncClient(timeout=20) as client:
+        r = await client.post("https://discord.com/api/oauth2/token", data={
+            "client_id": os.environ.get("DISCORD_CLIENT_ID", ""),
+            "client_secret": os.environ.get("DISCORD_CLIENT_SECRET", ""),
+            "grant_type": "authorization_code",
+            "code": payload.get("code", ""),
+        })
+    if r.status_code != 200:
+        return JSONResponse(r.json(), status_code=r.status_code)
+    return {"access_token": r.json()["access_token"]}
+
+
+@app.post("/api/upload")
+async def upload(file: UploadFile = File(...), tenant_id: str = Depends(tenant)):
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "empty file")
+    if len(data) > config.MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"file exceeds {config.MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+    try:
+        mime = extract.resolve(file.content_type, file.filename or "")
+    except extract.UnsupportedType as exc:
+        raise HTTPException(415, str(exc))
+    return await graph.ingest(tenant_id, file.filename or "untitled", mime, data)
+
+
+@app.get("/api/documents")
+async def documents(tenant_id: str = Depends(tenant)):
+    return {"documents": [{
+        "doc_id": d["doc_id"], "filename": d["filename"], "status": d["status"],
+        "pages": d["pages"], "chunks": d["chunk_count"],
+        "verify_score": d["verify_score"], "detail": d["detail"],
+    } for d in store.list_documents(tenant_id)]}
+
+
+@app.delete("/api/documents/{doc_id}")
+async def remove(doc_id: str, tenant_id: str = Depends(tenant)):
+    store.delete_document(tenant_id, doc_id)
+    store.refresh_catalog()
+    return {"deleted": doc_id}
+
+
+@app.post("/api/ask")
+async def ask(payload: dict, tenant_id: str = Depends(tenant)):
+    question = (payload.get("question") or "").strip()
+    if not question:
+        raise HTTPException(400, "question is required")
+    return await answer.ask(tenant_id, question, payload.get("doc_ids"))
+
+
+@app.get("/api/jobs/{job_id}")
+async def job(job_id: str):
+    row = store.get_job(job_id)
+    if not row:
+        raise HTTPException(404, "unknown job")
+    return row
+
+
+@app.get("/")
+async def index():
+    return FileResponse(STATIC / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")

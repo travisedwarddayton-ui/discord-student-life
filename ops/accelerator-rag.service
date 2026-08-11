@@ -1,0 +1,22 @@
+[Unit]
+Description=accelerator-rag — upload + grounded answering service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deathstar
+WorkingDirectory=/mnt/projects/dev/accelerator-rag
+EnvironmentFile=/home/deathstar/.config/hivemind/voyage.env
+EnvironmentFile=/mnt/projects/dev/accelerator-rag/.env
+ExecStart=/home/deathstar/.venvs/accelerator/bin/uvicorn app.api:app --host 0.0.0.0 --port 8151
+Restart=on-failure
+RestartSec=5
+
+# The box runs earlyoom and cgroup ceilings; stay inside a declared bound rather
+# than competing with the vLLM server for memory.
+MemoryMax=3G
+MemoryHigh=2G
+
+[Install]
+WantedBy=multi-user.target

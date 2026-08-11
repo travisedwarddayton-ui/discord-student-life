@@ -1,0 +1,63 @@
+"""Service settings. Everything that varies between environments lives here so
+no module below reaches for os.environ on its own.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+
+# --- lakehouse ---------------------------------------------------------------
+# HARD RULE: there is exactly one lakehouse on this box. Never mint another root.
+LAKEHOUSE_ROOT = pathlib.Path("/mnt/projects/Deathstar-Lakehouse")
+TENANT = os.environ.get("ACC_TENANT", "Accelerator")
+LANCE_DIR = LAKEHOUSE_ROOT / "lance" / TENANT
+STAGING_DIR = LAKEHOUSE_ROOT / "staging" / TENANT
+
+T_DOCUMENTS = "acc_documents"
+T_CHUNKS = "acc_chunks"
+T_JOBS = "acc_jobs"
+T_CATALOG = "acc_catalog"
+
+# --- embedding ---------------------------------------------------------------
+# voyage-3-large @ 2048 matches the dim the Apostles lakehouse migration settled
+# on, so corpora stay comparable across the app family. The local
+# qwen3-embedding-8b (4096d, :8002) is the alternative, but the 4090 is fully
+# committed to serving qwen3-30b, so loading it would evict the answering model.
+EMBED_BACKEND = os.environ.get("ACC_EMBED_BACKEND", "voyage")
+EMBED_MODEL = os.environ.get("ACC_EMBED_MODEL", "voyage-3-large")
+EMBED_DIM = int(os.environ.get("ACC_EMBED_DIM", "2048"))
+EMBED_BATCH = int(os.environ.get("ACC_EMBED_BATCH", "64"))
+VOYAGE_ENV = pathlib.Path.home() / ".config/hivemind/voyage.env"
+LOCAL_EMBED_URL = os.environ.get("ACC_LOCAL_EMBED_URL", "http://localhost:8002/v1/embeddings")
+
+# --- generation --------------------------------------------------------------
+# Serving inference stays on the GPU.
+LLM_URL = os.environ.get("ACC_LLM_URL", "http://localhost:8000/v1/chat/completions")
+LLM_MODEL = os.environ.get("ACC_LLM_MODEL", "qwen3-30b")
+
+# --- ingest graph budgets ----------------------------------------------------
+CHUNK_CHARS = int(os.environ.get("ACC_CHUNK_CHARS", "1400"))
+CHUNK_OVERLAP = int(os.environ.get("ACC_CHUNK_OVERLAP", "200"))
+MIN_CHUNK_CHARS = 400
+MAX_REFINE_ATTEMPTS = int(os.environ.get("ACC_MAX_REFINE", "2"))
+VERIFY_PROBES = int(os.environ.get("ACC_VERIFY_PROBES", "3"))
+VERIFY_THRESHOLD = float(os.environ.get("ACC_VERIFY_THRESHOLD", "0.67"))
+# Extraction quality gate: below this many characters per page a PDF is almost
+# certainly a scan, and chunking it would index noise.
+MIN_CHARS_PER_PAGE = int(os.environ.get("ACC_MIN_CHARS_PER_PAGE", "120"))
+
+MAX_UPLOAD_BYTES = int(os.environ.get("ACC_MAX_UPLOAD_BYTES", str(40 * 1024 * 1024)))
+RETRIEVE_K = int(os.environ.get("ACC_RETRIEVE_K", "8"))
+
+PORT = int(os.environ.get("ACC_PORT", "8151"))
+
+
+def voyage_key() -> str:
+    key = os.environ.get("VOYAGE_API_KEY", "")
+    if key:
+        return key
+    if VOYAGE_ENV.is_file():
+        for line in VOYAGE_ENV.read_text().splitlines():
+            if line.startswith("VOYAGE_API_KEY="):
+                return line.split("=", 1)[1].strip()
+    return ""
