@@ -159,6 +159,8 @@ export function drawScene(quest, step, total, tiles, picked) {
           <div class="term">${esc(quest.objective)}</div>
           <div class="where">This is what the objective asks you to know.</div>
         </div>
+        <div id="verdictSlot"></div>
+        ${askBox()}
       </aside>
     </div>`
 }
@@ -187,4 +189,35 @@ export function drawVerdict(quest, marked, stars, source) {
       <div class="quote">${before}<mark>${hit}</mark>${after}</div>
     </div>
     <button class="nextbtn" id="nextScene">Next</button>`
+}
+
+
+// --- asking about the material ----------------------------------------------
+// Answered by the same grounded graph as everything else, refusal gate
+// included, so it declines rather than inventing when the shelf does not cover
+// the question.
+//
+// Asking is never blocked, including on the question in front of you. Blocking
+// it would make the chat useless exactly when it is most wanted, and a filter
+// that tries to withhold one specific answer is brittle. Instead the attempt
+// records that help was used, and help costs the third star. The tension
+// becomes a signal rather than a rule to police.
+
+export function askBox() {
+  return `<div class="askbox">
+      <label class="where" for="askInput">Ask about the material</label>
+      <textarea id="askInput" rows="2"
+        placeholder="What is this actually for?"></textarea>
+      <div id="askOut" class="askout"></div>
+    </div>`
+}
+
+export function drawAnswer(m) {
+  if (m.failed) return `<div class="ans dim">Could not answer: ${esc(m.detail || '')}</div>`
+  if (m.declined) {
+    return `<div class="ans dim">${esc(m.answer)}</div>`
+  }
+  const cites = (m.citations || []).map((c) =>
+    `<span class="cite">${esc(c.filename)} p.${c.page}</span>`).join('')
+  return `<div class="ans">${esc(m.answer)}<div class="cites">${cites}</div></div>`
 }

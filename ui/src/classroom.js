@@ -18,7 +18,7 @@ const state = {
   loadedDoc: null, doc: null, pagesWithText: [], shownPageCache: 0, session: '',
   board: null, queue: [], current: null, asked: 0, streak: 0, lastChosen: '',
   episodes: [], episode: 0, stops: [], done: new Set(), tiles: null,
-  picked: [], sceneStep: 0, sceneTotal: 0, sessionDocs: new Set(),
+  picked: [], sceneStep: 0, sceneTotal: 0, helped: false, sessionDocs: new Set(),
 }
 
 const isLeader = () => state.me && state.me === state.leader
@@ -100,6 +100,12 @@ function onEvent(m) {
       break
     case 'explained':
       resolveExplain(m)
+      break
+    case 'asking':
+      { const o = $('askOut'); if (o) o.innerHTML = '<div class="ans dim">thinking…</div>' }
+      break
+    case 'answered':
+      { const o = $('askOut'); if (o) o.innerHTML = adv.drawAnswer(m) }
       break
     case 'quest_marked':
       marked(m); break
@@ -393,6 +399,7 @@ function nextScene() {
   state.current = q
   state.sceneStep += 1
   state.tiles = adv.tilesFor(q)
+  state.helped = false
   state.picked = new Array(state.tiles.slots).fill('')
   state.asked = performance.now()
   paintScene()
@@ -420,6 +427,17 @@ function paintScene() {
   })
   const check = $('checkBtn')
   if (check) check.onclick = submitScene
+  const ask = $('askInput')
+  if (ask) ask.onkeydown = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey) return
+    e.preventDefault()
+    const q = e.target.value.trim()
+    if (!q) return
+    // Asking is allowed on the question in front of you, and is recorded.
+    state.helped = true
+    send({ intent: 'ask', text: q })
+    e.target.value = ''
+  }
 }
 
 function submitScene() {
@@ -428,13 +446,15 @@ function submitScene() {
   state.pendingSeconds = (performance.now() - state.asked) / 1000
   $('checkBtn').disabled = true
   send({ intent: 'quest_answer', quest_id: state.current.quest_id,
-         chosen, seconds: state.pendingSeconds })
+         chosen, seconds: state.pendingSeconds, helped: !!state.helped })
 }
 
 async function marked(m) {
   const seconds = state.pendingSeconds || 0
   state.streak = m.correct ? (state.streak || 0) + 1 : 0
-  const stars = m.correct ? 1 + 1 + (seconds < FIRST_TRY_SECONDS ? 1 : 0) : 0
+  // Cleared it, did it unaided, did it quickly.
+  const stars = m.correct
+    ? 1 + (m.helped ? 0 : 1) + (seconds < FIRST_TRY_SECONDS ? 1 : 0) : 0
   const check = $('checkBtn')
   if (check) {
     check.classList.add(m.correct ? 'right' : 'wrong')
@@ -443,9 +463,10 @@ async function marked(m) {
   if (m.correct) state.done?.add(state.current.objective_id)
   const source = await getJSON(`/acc/api/source?classroom_id=${
     encodeURIComponent(state.classroomId)}&chunk_id=${encodeURIComponent(m.chunk_id || '')}`)
-  const teach = $('teach')
-  if (teach) teach.insertAdjacentHTML('beforeend',
-    adv.drawVerdict(state.current, m, stars, source))
+  const slot = $('verdictSlot') || $('teach')
+  if (slot) slot.insertAdjacentHTML('beforeend',
+    adv.drawVerdict(state.current, m, stars, source)
+    + (m.helped ? '<div class="helped">You asked about this one, so it keeps two stars.</div>' : ''))
   const next = $('nextScene')
   if (next) next.onclick = nextScene
 }

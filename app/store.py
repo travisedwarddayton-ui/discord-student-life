@@ -269,6 +269,11 @@ QUEST_RUNS = pa.schema([
     ("chosen", pa.string()),
     ("correct", pa.bool_()),
     ("seconds", pa.float32()),        # how long they took, which is the signal
+    # Whether they asked the chat before answering. Recorded rather than
+    # prevented: blocking the question would make the chat useless exactly
+    # when it is most wanted, and a content filter that tries to withhold one
+    # specific answer is brittle. Asking is allowed and costs a star.
+    ("helped", pa.bool_()),
     ("answered_at", pa.string()),
 ])
 

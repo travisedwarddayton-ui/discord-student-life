@@ -442,3 +442,23 @@ mark.sel {
   .scene { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
   .teach { border-left: 0; border-top: 1px solid var(--line-soft); max-height: 42%; }
 }
+
+/* --- asking, inside the adventure ----------------------------------------- */
+
+.askbox { display: grid; gap: .35rem; }
+.askbox textarea {
+  width: 100%; resize: none; border-radius: 11px; border: 1px solid var(--line-soft);
+  background: #fff; color: var(--ink); padding: .5rem .6rem; font: inherit;
+  font-size: .84rem;
+}
+.askbox textarea:focus { outline: none; border-color: var(--violet-lift); }
+.askout { display: grid; gap: .5rem; }
+.ans {
+  background: #fff; border-radius: 12px; padding: .65rem .75rem;
+  font-size: .82rem; line-height: 1.5; box-shadow: 0 3px 12px #5b3fa814;
+}
+.ans.dim { color: var(--ink-soft); background: #ffffffad; }
+.cites { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .4rem; }
+.cite { font-size: .68rem; color: var(--violet); background: #ece3ff;
+        border-radius: 999px; padding: .1rem .5rem; }
+.helped { font-size: .72rem; color: var(--ink-soft); }

@@ -152,6 +152,24 @@ async def _handle(room: Classroom, member: Member, msg: dict, ws: WebSocket) -> 
             str(msg.get("anchor_kind") or ""), str(msg.get("anchor_id") or ""))
         await ws.send_text(json.dumps({"event": "posts", "posts": room_posts}))
 
+    elif intent == "ask":
+        # A question about the material, while playing. Private: the adventure
+        # is your own path, unlike the stage, which the room shares. Grounded
+        # through the same graph as everything else, refusal gate included, so
+        # it declines rather than inventing when the shelf does not cover it.
+        question = (msg.get("text") or "").strip()
+        if not question:
+            return
+        await ws.send_text(json.dumps({"event": "asking", "question": question[:300]}))
+        try:
+            result = await answer.ask(scope_for(room), question)
+        except Exception as exc:
+            await ws.send_text(json.dumps(
+                {"event": "answered", "failed": True, "detail": str(exc)[:200]}))
+            return
+        await ws.send_text(json.dumps({"event": "answered", "question": question[:300],
+                                       **result}))
+
     elif intent == "explain":
         # Selecting a passage and asking what it means is the room's main
         # gesture. It is shared by default: the value of doing this together
@@ -238,11 +256,17 @@ async def _handle(room: Classroom, member: Member, msg: dict, ws: WebSocket) -> 
         row = {
             "run_id": uuid.uuid4().hex, "quest_id": quest_id, "scope": scope_for(room),
             "member_id": member.id, "chosen": chosen[:400], "correct": correct,
-            "seconds": float(msg.get("seconds") or 0), "answered_at": store.now(),
+            "seconds": float(msg.get("seconds") or 0),
+            # Asserted by the client, which cannot be verified and does not
+            # need to be: nobody games a study tool into recording that they
+            # had more help than they did.
+            "helped": bool(msg.get("helped")),
+            "answered_at": store.now(),
         }
         await asyncio.to_thread(store.record_attempt, row)
         await ws.send_text(json.dumps({
             "event": "quest_marked", "quest_id": quest_id, "correct": correct,
+            "helped": row["helped"],
             "answer": quest["answer"], "why": quest["why"],
             "chunk_id": quest["chunk_id"],
             "span": [quest["span_start"], quest["span_end"]],

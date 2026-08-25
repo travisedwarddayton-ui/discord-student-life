@@ -147,13 +147,31 @@ def main() -> int:
                   heard is not None and "chosen" not in heard and "answer" not in heard,
                   heard)
 
+            # --- asking about the material, and what it costs ----------------
+            ada.send_text(json.dumps({"intent": "ask",
+                                      "text": "what is this objective about?"}))
+            pending = wait_for(ada, "asking")
+            check("asking shows immediately", pending is not None, pending)
+            answered = wait_for(ada, "answered", limit=14)
+            check("the question is answered from the material",
+                  answered is not None and not answered.get("failed"),
+                  (answered or {}).get("detail"))
+            check("and it either cites the material or declines",
+                  answered is not None
+                  and (bool(answered.get("citations")) or answered.get("declined")),
+                  answered)
+            leaked = wait_for(alan, "answered", limit=3)
+            check("asking is private to the person playing", leaked is None, leaked)
+
             # Now the right answer, taken from what the server just disclosed.
             ada.send_text(json.dumps({
                 "intent": "quest_answer", "quest_id": first["quest_id"],
-                "chosen": marked["answer"], "seconds": 9.0}))
+                "chosen": marked["answer"], "seconds": 9.0, "helped": True}))
             second = wait_for(ada, "quest_marked")
             check("the right answer is marked right",
                   second is not None and second["correct"] is True, second)
+            check("and the attempt carries that help was used",
+                  second is not None and second.get("helped") is True, second)
 
     # --- the record ----------------------------------------------------------
     attempts = []
@@ -170,6 +188,9 @@ def main() -> int:
     check("and which was right",
           sorted(bool(a["correct"]) for a in attempts) == [False, True],
           [a["correct"] for a in attempts])
+    check("and whether it was unaided, which is what the third star costs",
+          any(bool(a["helped"]) for a in attempts),
+          [a["helped"] for a in attempts])
 
     after = client.get(f"/acc/api/quests?classroom_id={ROOM}&limit=50",
                        headers=auth).json()["quests"]

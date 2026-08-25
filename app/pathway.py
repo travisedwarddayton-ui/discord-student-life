@@ -101,6 +101,18 @@ Text: %s
 
 Answer JSON only: {"supported": true} or {"supported": false}"""
 
+SUBJECT = """An exam guide describes two different things: the subject being
+certified, and the guide's own structure (its domains, its numbering, its
+weightings, how long the exam is).
+
+Is this question about the SUBJECT, or about the guide's own structure?
+
+Question: %s
+Answer: %s
+
+Answer JSON only: {"subject": true} if it is about the subject being certified,
+{"subject": false} if it is about the guide's own structure."""
+
 WRONG = """Is this option a WRONG answer to this question, according to the
 text? An option that is actually correct, or that the text supports, is not a
 wrong answer.
