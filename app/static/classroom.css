@@ -177,3 +177,27 @@ button.primary { background: var(--accent); border-color: var(--accent); }
   margin-left: .35rem; font-size: .6rem; text-transform: uppercase;
   letter-spacing: .05em; color: var(--accent); vertical-align: .1em;
 }
+
+/* --- select and explain --------------------------------------------------- */
+
+#stage .page { user-select: text; cursor: text; }
+mark.sel {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: inherit; border-radius: 2px; padding: .05em 0;
+}
+#selPill {
+  position: fixed; z-index: 20; display: flex; gap: .25rem;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 999px;
+  padding: .25rem; box-shadow: 0 6px 18px #0008;
+}
+#selPill[hidden] { display: none; }
+#selPill button { border: 0; border-radius: 999px; padding: .3rem .7rem; font-size: .78rem; }
+#selPill #explainBtn { background: var(--accent); }
+
+.post.explain { border-left: 2px solid var(--accent); padding-left: .5rem; }
+.post.explain .quoted {
+  display: block; font-style: italic; color: var(--dim);
+  border-left: 2px solid var(--line); padding-left: .45rem; margin: .15rem 0;
+  font-size: .78rem;
+}
+.post.pending .what { opacity: .7; }

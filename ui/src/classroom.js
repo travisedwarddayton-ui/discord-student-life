@@ -85,6 +85,15 @@ function onEvent(m) {
       state.sessionDocs = new Set(m.session_docs || [])
       setStatus(`${m.document.filename} added`)
       loadShelf(); break
+    case 'explaining':
+      // Everyone sees the passage light up and who asked, before the answer
+      // exists. Waiting together is part of the point.
+      highlight(m.selection)
+      pendingExplain(m)
+      break
+    case 'explained':
+      resolveExplain(m)
+      break
     case 'graph_progress':
       setStatus(m.state === 'reading' ? `reading ${m.filename} into the graph`
         : m.state === 'failed' ? `could not read ${m.filename || 'that'}: ${m.detail || ''}`
@@ -166,6 +175,87 @@ async function loadGraph() {
 }
 
 
+// --- select and explain ------------------------------------------------------
+// Ported from the NYU study reader's selection menu, over our extracted text
+// rather than over pdf.js, so it works the same on a pdf, a photographed page
+// that came in through ocr, and a text file with an unfamiliar extension.
+
+const selectedText = () => {
+  const s = window.getSelection()
+  return s ? s.toString().trim() : ''
+}
+
+const selectionInStage = () => {
+  const s = window.getSelection()
+  if (!s || !s.rangeCount) return false
+  return $('stage').contains(s.getRangeAt(0).commonAncestorContainer)
+}
+
+function showPill(x, y) {
+  const pill = $('selPill')
+  pill.style.left = `${Math.max(8, x)}px`
+  pill.style.top = `${y}px`
+  pill.hidden = false
+}
+
+const hidePill = () => { $('selPill').hidden = true }
+
+function askExplain(privately) {
+  const text = selectedText()
+  if (!text) return
+  send({ intent: 'explain', text, doc_id: state.stage.doc_id || '',
+         page: shownPage() || 0, private: privately })
+  hidePill()
+  try { window.getSelection().removeAllRanges() } catch (e) { /* nothing selected */ }
+}
+
+/** Wrap the first occurrence of a phrase on the stage, walking text nodes so
+ *  the markup around it is never disturbed. */
+function highlight(phrase) {
+  const stage = $('stage')
+  stage.querySelectorAll('mark.sel').forEach((m) => m.replaceWith(...m.childNodes))
+  const needle = (phrase || '').trim().slice(0, 120).toLowerCase()
+  if (needle.length < 4) return
+  const walker = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT)
+  let node
+  while ((node = walker.nextNode())) {
+    const at = node.textContent.toLowerCase().indexOf(needle)
+    if (at === -1) continue
+    const range = document.createRange()
+    range.setStart(node, at)
+    range.setEnd(node, at + needle.length)
+    const mark = document.createElement('mark')
+    mark.className = 'sel'
+    try { range.surroundContents(mark) } catch (e) { return }
+    mark.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    return
+  }
+}
+
+function pendingExplain(m) {
+  const list = $('posts')
+  if (list.querySelector('.empty')) list.innerHTML = ''
+  list.insertAdjacentHTML('beforeend', `<li class="post explain pending" id="pending">
+      <span class="who">${esc(m.by)} asked about a passage</span>
+      <span class="quoted">${esc(m.selection)}</span>
+      <span class="what dim">thinking…</span></li>`)
+  list.scrollTop = list.scrollHeight
+}
+
+function resolveExplain(m) {
+  const el = $('pending')
+  const body = m.failed
+    ? `<span class="what dim">could not explain that: ${esc(m.detail || '')}</span>`
+    : `<span class="what">${esc(m.answer)}</span>` + (m.citations || []).map((c) =>
+        `<span class="at">${esc(c.filename)} p.${c.page}</span>`).join('')
+  const html = `<li class="post explain">
+      <span class="who">${esc(m.by)} asked about a passage</span>
+      <span class="quoted">${esc(m.selection)}</span>${body}</li>`
+  if (el) el.outerHTML = html
+  else $('posts').insertAdjacentHTML('beforeend', html)
+  $('posts').scrollTop = $('posts').scrollHeight
+}
+
 function turnPage(delta) {
   const next = Math.max(1, shownPage() + delta)
   if (state.mode === 'free' && !isLeader()) { state.localPage = next; loadStage(); return }
@@ -240,6 +330,30 @@ function renderAll() { renderRoster(); renderBar(); loadShelf() }
 function wire() {
   $('prev').onclick = () => turnPage(-1)
   $('next').onclick = () => turnPage(1)
+  // Right-click is the desktop gesture. A long press never right-clicks on a
+  // phone, so selectionchange raises the same pill there instead.
+  $('stage').addEventListener('contextmenu', (e) => {
+    if (!selectedText() || !selectionInStage()) return hidePill()
+    e.preventDefault()
+    showPill(e.clientX, e.clientY + 8)
+  })
+  let pillTimer = null
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(pillTimer)
+    pillTimer = setTimeout(() => {
+      if (!selectedText() || !selectionInStage()) return hidePill()
+      const r = window.getSelection().getRangeAt(0).getBoundingClientRect()
+      if (!r.width && !r.height) return
+      // Below the selection: iOS puts its own callout above it.
+      showPill(r.left, r.bottom + 8)
+    }, 350)
+  })
+  document.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest('#selPill')) hidePill()
+  })
+  $('explainBtn').onclick = () => askExplain(false)
+  $('explainMeBtn').onclick = () => askExplain(true)
+
   $('graphBtn').onclick = () => {
     if (isLeader()) send({ intent: 'stage', kind: 'graph' })
     else { state.stage = { ...state.stage, kind: 'graph' }; loadStage() }

@@ -21,7 +21,7 @@ import uuid
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from . import identity, store
+from . import answer, config, identity, store
 from .classroom import Classroom, Member, Stage
 
 router = APIRouter()
@@ -90,6 +90,13 @@ async def classroom_socket(ws: WebSocket, classroom_id: str):
         room.leave(member.id)
 
 
+def scope_for(room: Classroom) -> str:
+    """The room's shelf. Material belongs to the class, not to whoever opened
+    the file, which is why an explanation can cite something someone else
+    uploaded."""
+    return f"{config.CLASSROOM_PREFIX}:{room.id}"
+
+
 async def _handle(room: Classroom, member: Member, msg: dict, ws: WebSocket) -> None:
     intent = msg.get("intent")
 
@@ -143,6 +150,50 @@ async def _handle(room: Classroom, member: Member, msg: dict, ws: WebSocket) -> 
             store.list_posts, room.id,
             str(msg.get("anchor_kind") or ""), str(msg.get("anchor_id") or ""))
         await ws.send_text(json.dumps({"event": "posts", "posts": room_posts}))
+
+    elif intent == "explain":
+        # Selecting a passage and asking what it means is the room's main
+        # gesture. It is shared by default: the value of doing this together
+        # is that everyone sees the question and the answer, not just whoever
+        # happened to highlight the sentence.
+        selection = (msg.get("text") or "").strip()
+        if not selection:
+            return
+        private = bool(msg.get("private"))
+        pending = {"by": member.name, "by_id": member.id,
+                   "selection": selection[:400],
+                   "doc_id": str(msg.get("doc_id") or ""),
+                   "page": int(msg.get("page") or 0)}
+        if private:
+            await ws.send_text(json.dumps({"event": "explaining", **pending}))
+        else:
+            room.publish("explaining", **pending)
+
+        try:
+            result = await answer.explain(
+                scope_for(room), selection, pending["doc_id"], pending["page"])
+        except Exception as exc:
+            payload = {"event": "explained", "failed": True,
+                       "detail": str(exc)[:200], **pending}
+            await ws.send_text(json.dumps(payload))
+            return
+
+        payload = {**pending, **result}
+        if private:
+            await ws.send_text(json.dumps({"event": "explained", **payload}))
+            return
+        room.publish("explained", **payload)
+        # Kept, because an explanation the room worked through is part of what
+        # the session produced. Attributed to the model, never to a student,
+        # and it goes in the discussion record and nowhere near the corpus.
+        row = {
+            "post_id": uuid.uuid4().hex, "classroom_id": room.id,
+            "anchor_kind": "reading", "anchor_id": pending["doc_id"],
+            "page": pending["page"], "member_id": "assistant",
+            "member_name": f"Explanation for {member.name}",
+            "text": result["answer"][:4000], "created_at": store.now(),
+        }
+        await asyncio.to_thread(store.add_post, row)
 
     elif intent == "resync":
         await ws.send_text(json.dumps(room.snapshot(member.id)))
