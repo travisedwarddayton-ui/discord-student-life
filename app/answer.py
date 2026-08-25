@@ -73,11 +73,16 @@ async def generate(state: AnswerState) -> AnswerState:
                 {"role": "system", "content": SYSTEM},
                 {"role": "user", "content": f"Sources:\n{sources}\n\nQuestion: {state['question']}"},
             ],
-            "temperature": 0.3, "max_tokens": 700,
+            "temperature": 0.3, "max_tokens": config.ANSWER_MAX_TOKENS,
         })
     if r.status_code != 200:
         raise RuntimeError(f"llm {r.status_code}: {r.text[:200]}")
-    state["answer"] = r.json()["choices"][0]["message"]["content"].strip()
+    choice = r.json()["choices"][0]
+    content = choice["message"].get("content")
+    if not content:
+        raise RuntimeError(
+            f"model returned no content (finish_reason={choice.get('finish_reason')})")
+    state["answer"] = content.strip()
     return state
 
 

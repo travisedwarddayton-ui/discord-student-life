@@ -52,9 +52,28 @@ MIN_CHUNK_CHARS = 400
 MAX_REFINE_ATTEMPTS = int(os.environ.get("ACC_MAX_REFINE", "2"))
 VERIFY_PROBES = int(os.environ.get("ACC_VERIFY_PROBES", "3"))
 VERIFY_THRESHOLD = float(os.environ.get("ACC_VERIFY_THRESHOLD", "0.67"))
+# The served model reasons before it answers, and that reasoning is charged
+# against max_tokens. At 400 the probe was truncated mid-thought and came back
+# with a null content, which disabled verification without failing anything.
+VERIFY_MAX_TOKENS = int(os.environ.get("ACC_VERIFY_MAX_TOKENS", "1200"))
+ANSWER_MAX_TOKENS = int(os.environ.get("ACC_ANSWER_MAX_TOKENS", "1400"))
 # Extraction quality gate: below this many characters per page a PDF is almost
 # certainly a scan, and chunking it would index noise.
 MIN_CHARS_PER_PAGE = int(os.environ.get("ACC_MIN_CHARS_PER_PAGE", "120"))
+
+# --- ocr ---------------------------------------------------------------------
+# Recognition runs locally through tesseract. Nothing is sent to a vision API.
+# lat and grc are installed alongside eng because the corpora this serves are
+# routinely not in English.
+OCR_LANGS = os.environ.get("ACC_OCR_LANGS", "eng")
+OCR_PSM = int(os.environ.get("ACC_OCR_PSM", "3"))          # 3 = full automatic page segmentation
+OCR_DPI = int(os.environ.get("ACC_OCR_DPI", "200"))        # rasterising a scanned PDF
+OCR_TIMEOUT = int(os.environ.get("ACC_OCR_TIMEOUT", "120"))
+# A phone photographing a book produces a handful of pages, not five hundred.
+# The ceiling is what stops one upload occupying the box.
+OCR_MAX_PAGES = int(os.environ.get("ACC_OCR_MAX_PAGES", "40"))
+TESSERACT_BIN = os.environ.get("ACC_TESSERACT_BIN", "tesseract")
+MAGICK_BIN = os.environ.get("ACC_MAGICK_BIN", "convert")
 
 MAX_UPLOAD_BYTES = int(os.environ.get("ACC_MAX_UPLOAD_BYTES", str(40 * 1024 * 1024)))
 RETRIEVE_K = int(os.environ.get("ACC_RETRIEVE_K", "8"))

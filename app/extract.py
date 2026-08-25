@@ -106,3 +106,15 @@ def _html(data: bytes) -> list[Page]:
     for tag in soup(["script", "style", "nav", "footer"]):
         tag.decompose()
     return [Page(1, normalise(soup.get_text("\n")))]
+
+
+@register("image/jpeg", "jpg", "jpeg")
+@register("image/png", "png")
+@register("image/webp", "webp")
+@register("image/heic", "heic", "heif")
+@register("image/tiff", "tif", "tiff")
+def _image(data: bytes) -> list[Page]:
+    """A photograph has no text layer by definition. Returning one empty page
+    rather than raising lets `assess` reach its own verdict and the graph route
+    to recognition, which is where the text actually comes from."""
+    return [Page(1, "")]

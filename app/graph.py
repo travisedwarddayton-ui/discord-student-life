@@ -1,9 +1,10 @@
 """The ingest pipeline, as a LangGraph.
 
     receive ─▶ extract ─▶ assess ─┬─▶ chunk ─▶ embed ─▶ index ─▶ verify ─┬─▶ commit
-       │                          │              ▲                        │
-       └─(already ingested)──────▶│              └────── refine ◀─────────┘
-                                  └─(unreadable)─────────▶ fail
+       │                    ▲     │              ▲                        │
+       │                    │     ├─(no text)─▶ ocr                       │
+       └─(already ingested)─┘     └─(unreadable)─────────▶ fail           │
+                                                 └────── refine ◀─────────┘
 
 `verify` is what makes this a graph rather than a script. After indexing, it
 asks the local model to write probe questions from passages it can actually see,
@@ -23,7 +24,7 @@ import httpx
 from langgraph.graph import END, START, StateGraph
 
 from . import chunk as chunking
-from . import config, extract, store
+from . import config, extract, ocr, store
 from .embed import EmbedderDown, get_embedder
 
 
@@ -43,6 +44,7 @@ class IngestState(TypedDict, total=False):
     chunk_chars: int
     chunk_overlap: int
     attempt: int
+    ocr_attempted: bool
 
     pages_count: int
     chunk_count: int
@@ -106,13 +108,45 @@ def assess(state: IngestState) -> IngestState:
     per_page = total / max(len(pages), 1)
     if total == 0:
         state["status"] = "failed"
-        state["detail"] = "no text layer found (a scan needs OCR before it can be indexed)"
+        state["detail"] = "no text layer found"
     elif per_page < config.MIN_CHARS_PER_PAGE and len(pages) > 1:
         state["status"] = "failed"
         state["detail"] = (
             f"only {per_page:.0f} characters per page; this looks like a scan "
             "rather than a text document"
         )
+    return state
+
+
+def ocr_node(state: IngestState) -> IngestState:
+    """Recover text from pixels, once, before giving up on a document.
+
+    This runs only after `assess` has found no usable text layer, which is what
+    keeps it off the fast path: a PDF that was born digital never pays for it.
+    Clearing `status` hands the verdict back to `assess`, so recognised text
+    passes exactly the same quality bar as extracted text rather than a softer
+    one.
+    """
+    _mark(state, "ocr")
+    state["ocr_attempted"] = True
+    try:
+        pages = ocr.run(state["mime"], state["data"])
+    except Exception as exc:
+        state["detail"] = f"no text layer, and recognition failed: {exc}"
+        return state
+
+    recovered = sum(len(p.text) for p in pages)
+    if recovered < config.MIN_CHARS_PER_PAGE:
+        state["detail"] = (
+            "no text layer, and recognition found nothing readable "
+            f"({recovered} characters across {len(pages)} page(s))"
+        )
+        return state
+
+    state["pages"] = pages
+    state["pages_count"] = len(pages)
+    state["status"] = ""
+    state["detail"] = f"text recovered by OCR from {len(pages)} page(s)"
     return state
 
 
@@ -164,11 +198,16 @@ async def _probe_questions(passages: list[str]) -> list[str]:
         r = await client.post(config.LLM_URL, json={
             "model": config.LLM_MODEL,
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2, "max_tokens": 400,
+            "temperature": 0.2, "max_tokens": config.VERIFY_MAX_TOKENS,
         })
     if r.status_code != 200:
         raise RuntimeError(f"llm {r.status_code}")
-    text = r.json()["choices"][0]["message"]["content"]
+    choice = r.json()["choices"][0]
+    text = choice["message"].get("content")
+    if not text:
+        # A truncated reply carries a null content. Saying so beats an
+        # AttributeError that reads like a parsing bug three frames away.
+        raise RuntimeError(f"empty reply (finish_reason={choice.get('finish_reason')})")
     start, end = text.find("["), text.rfind("]")
     if start == -1 or end == -1:
         raise RuntimeError("model did not return a JSON array")
@@ -257,7 +296,14 @@ def after_receive(state: IngestState) -> str:
 
 
 def after_assess(state: IngestState) -> str:
-    return "fail" if state.get("status") == "failed" else "chunk"
+    """A document with no text layer is not necessarily a lost cause: it may be
+    a photograph. Recognition is attempted at most once, so the pair of nodes
+    cannot ping-pong."""
+    if state.get("status") != "failed":
+        return "chunk"
+    if not state.get("ocr_attempted") and ocr.available(state["mime"]):
+        return "ocr"
+    return "fail"
 
 
 def after_chunk(state: IngestState) -> str:
@@ -288,6 +334,7 @@ def build():
     g.add_node("receive", receive)
     g.add_node("extract", extract_node)
     g.add_node("assess", assess)
+    g.add_node("ocr", ocr_node)
     g.add_node("chunk", chunk_node)
     g.add_node("embed", embed_node)
     g.add_node("index", index)
@@ -299,7 +346,9 @@ def build():
     g.add_edge(START, "receive")
     g.add_conditional_edges("receive", after_receive, {"continue": "extract", "done": END})
     g.add_edge("extract", "assess")
-    g.add_conditional_edges("assess", after_assess, {"chunk": "chunk", "fail": "fail"})
+    g.add_conditional_edges("assess", after_assess,
+                            {"chunk": "chunk", "ocr": "ocr", "fail": "fail"})
+    g.add_edge("ocr", "assess")
     g.add_conditional_edges("chunk", after_chunk, {"embed": "embed", "fail": "fail"})
     g.add_conditional_edges("embed", after_embed, {"index": "index", "fail": "fail"})
     g.add_edge("index", "verify")
