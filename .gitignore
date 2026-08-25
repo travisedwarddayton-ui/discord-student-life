@@ -4,3 +4,4 @@ __pycache__/
 .run/
 ui/node_modules/
 tests/_camera_page.png
+tests/_layout.png

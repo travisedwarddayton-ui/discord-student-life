@@ -13,7 +13,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
 const state = {
   token: null, me: null, classroomId: null, courseId: '',
   leader: '', mode: 'follow', stage: { kind: 'idle' }, roster: [],
-  seq: 0, ws: null, localPage: null, sessionDocs: new Set(), pagesWithText: [], loadedDoc: null, doc: null, shownPageCache: 0,
+  seq: 0, ws: null, localPage: null, sessionDocs: new Set(),
+  loadedDoc: null, doc: null, pagesWithText: [], shownPageCache: 0, sessionDocs: new Set(),
 }
 
 const isLeader = () => state.me && state.me === state.leader
@@ -139,8 +140,8 @@ function renderRoster() {
 
 // --- the stage ---------------------------------------------------------------
 
-/** Open a document at its first page that has text, so nobody lands on a
- *  title page and concludes the upload failed. */
+/** Open a document at its first page that has text, so nobody lands on a title
+ *  page and concludes the upload failed. */
 async function openDocument(docId, filename) {
   state.loadedDoc = null
   let page = 1
@@ -149,13 +150,11 @@ async function openDocument(docId, filename) {
       api(`/acc/api/page?doc_id=${encodeURIComponent(docId)}&page=1` +
           `&classroom_id=${encodeURIComponent(state.classroomId)}`),
       { headers: { Authorization: `Bearer ${state.token}` } })
-    const d = await r.json()
-    page = (d.pages_with_text || [])[0] || 1
+    page = ((await r.json()).pages_with_text || [])[0] || 1
   } catch (e) { /* fall back to page 1 */ }
 
-  if (isLeader()) {
-    send({ intent: 'stage', kind: 'reading', doc_id: docId, filename, page })
-  } else {
+  if (isLeader()) send({ intent: 'stage', kind: 'reading', doc_id: docId, filename, page })
+  else {
     state.localPage = page
     state.stage = { ...state.stage, kind: 'reading', doc_id: docId, filename, page }
     loadStage()
@@ -176,8 +175,8 @@ async function loadStage() {
     return
   }
 
-  // Fetch once per document, then scroll. Re-fetching on every page turn was
-  // what made this feel like a slideshow.
+  // Fetched once per document, then scrolled. Re-fetching on every page turn
+  // is what made this feel like a slideshow.
   if (state.loadedDoc !== s.doc_id) {
     const r = await fetch(
       api(`/acc/api/document?doc_id=${encodeURIComponent(s.doc_id)}` +
@@ -187,18 +186,19 @@ async function loadStage() {
     state.loadedDoc = s.doc_id
     state.doc = d
     state.pagesWithText = d.pages_with_text || []
-    stage.innerHTML = d.sections.length ? renderDoc(d)
+    stage.innerHTML = (d.sections || []).length ? renderDoc(d)
       : `<div class="empty"><p>Nothing in this file could be indexed.</p>
            <p class="dim">Nothing in it can be cited, which is worth knowing
            before the seminar.</p></div>`
     stage.onscroll = onStageScroll
   }
-  scrollToPage(shownPage())
+  scrollToPage(shownPage(), false)
   markPage(shownPage())
+  send({ intent: 'posts', anchor_kind: 'reading', anchor_id: s.doc_id })
 }
 
 function renderDoc(d) {
-  const para = (t) => esc(t).split(/\n\n+/).map((p) => `<p>${p}</p>`).join('')
+  const para = (t) => esc(t).split(/\n\n+/).map((x) => `<p>${x}</p>`).join('')
   const body = d.sections.map((sec) => `
     <section class="pg" data-page="${sec.page}">
       <span class="pgno" aria-hidden="true">${sec.page}</span>
@@ -211,9 +211,16 @@ function renderDoc(d) {
   return `<article class="page">${body}${note}</article>`
 }
 
-function scrollToPage(page) {
-  const el = $('stage').querySelector(`.pg[data-page="${page}"]`)
-  if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' })
+function scrollToPage(page, smooth = true) {
+  const stage = $('stage')
+  const el = stage.querySelector(`.pg[data-page="${page}"]`)
+  if (!el) return
+  // This pane and nothing else. scrollIntoView walks up to the nearest
+  // scrollable ancestor, which inside an iframe is the document, and that is
+  // what dragged the whole room down the screen.
+  const top = el.getBoundingClientRect().top
+    - stage.getBoundingClientRect().top + stage.scrollTop
+  stage.scrollTo({ top: Math.max(0, top - 8), behavior: smooth ? 'smooth' : 'auto' })
 }
 
 function markPage(page) {
@@ -223,14 +230,15 @@ function markPage(page) {
   $('pageNo').textContent = page ? `p. ${page}` : ''
 }
 
-/** Which page is at the top of the view, and if this client is presenting,
- *  tell the room so everyone scrolls together. */
+/** Which page is at the top of the view. If this client is presenting, the
+ *  room follows the scroll rather than a page number. */
 let scrollTimer = null
 function onStageScroll() {
   const stage = $('stage')
+  const top = stage.getBoundingClientRect().top
   let current = shownPage()
   for (const sec of stage.querySelectorAll('.pg')) {
-    if (sec.offsetTop - stage.scrollTop <= 80) current = Number(sec.dataset.page)
+    if (sec.getBoundingClientRect().top - top <= 80) current = Number(sec.dataset.page)
   }
   if (current === state.shownPageCache) return
   state.shownPageCache = current
@@ -238,9 +246,105 @@ function onStageScroll() {
   if (state.mode === 'free' && !isLeader()) { state.localPage = current; return }
   if (!isLeader()) return
   clearTimeout(scrollTimer)
-  scrollTimer = setTimeout(() => {
-    send({ intent: 'stage', ...state.stage, page: current })
-  }, 400)
+  scrollTimer = setTimeout(
+    () => send({ intent: 'stage', ...state.stage, page: current }), 400)
+}
+
+// --- the graph ---------------------------------------------------------------
+
+async function loadGraph() {
+  $('stageTitle').textContent = 'What the material is about'
+  $('pageNo').textContent = ''
+  const r = await fetch(
+    api(`/acc/api/graph?classroom_id=${encodeURIComponent(state.classroomId)}`),
+    { headers: { Authorization: `Bearer ${state.token}` } })
+  const g = await r.json()
+  $('stage').innerHTML = g.nodes.length
+    ? drawGraph(g)
+    : `<div class="empty"><p>No graph yet.</p>
+         <p class="dim">Upload something and the room reads it into one.</p></div>`
+}
+
+
+// --- select and explain ------------------------------------------------------
+// Ported from the NYU study reader's selection menu, over our extracted text
+// rather than over pdf.js, so it works the same on a pdf, a photographed page
+// that came in through ocr, and a text file with an unfamiliar extension.
+
+const selectedText = () => {
+  const s = window.getSelection()
+  return s ? s.toString().trim() : ''
+}
+
+const selectionInStage = () => {
+  const s = window.getSelection()
+  if (!s || !s.rangeCount) return false
+  return $('stage').contains(s.getRangeAt(0).commonAncestorContainer)
+}
+
+function showPill(x, y) {
+  const pill = $('selPill')
+  pill.style.left = `${Math.max(8, x)}px`
+  pill.style.top = `${y}px`
+  pill.hidden = false
+}
+
+const hidePill = () => { $('selPill').hidden = true }
+
+function askExplain(privately) {
+  const text = selectedText()
+  if (!text) return
+  send({ intent: 'explain', text, doc_id: state.stage.doc_id || '',
+         page: shownPage() || 0, private: privately })
+  hidePill()
+  try { window.getSelection().removeAllRanges() } catch (e) { /* nothing selected */ }
+}
+
+/** Wrap the first occurrence of a phrase on the stage, walking text nodes so
+ *  the markup around it is never disturbed. */
+function highlight(phrase) {
+  const stage = $('stage')
+  stage.querySelectorAll('mark.sel').forEach((m) => m.replaceWith(...m.childNodes))
+  const needle = (phrase || '').trim().slice(0, 120).toLowerCase()
+  if (needle.length < 4) return
+  const walker = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT)
+  let node
+  while ((node = walker.nextNode())) {
+    const at = node.textContent.toLowerCase().indexOf(needle)
+    if (at === -1) continue
+    const range = document.createRange()
+    range.setStart(node, at)
+    range.setEnd(node, at + needle.length)
+    const mark = document.createElement('mark')
+    mark.className = 'sel'
+    try { range.surroundContents(mark) } catch (e) { return }
+    mark.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    return
+  }
+}
+
+function pendingExplain(m) {
+  const list = $('posts')
+  if (list.querySelector('.empty')) list.innerHTML = ''
+  list.insertAdjacentHTML('beforeend', `<li class="post explain pending" id="pending">
+      <span class="who">${esc(m.by)} asked about a passage</span>
+      <span class="quoted">${esc(m.selection)}</span>
+      <span class="what dim">thinking…</span></li>`)
+  list.scrollTop = list.scrollHeight
+}
+
+function resolveExplain(m) {
+  const el = $('pending')
+  const body = m.failed
+    ? `<span class="what dim">could not explain that: ${esc(m.detail || '')}</span>`
+    : `<span class="what">${esc(m.answer)}</span>` + (m.citations || []).map((c) =>
+        `<span class="at">${esc(c.filename)} p.${c.page}</span>`).join('')
+  const html = `<li class="post explain">
+      <span class="who">${esc(m.by)} asked about a passage</span>
+      <span class="quoted">${esc(m.selection)}</span>${body}</li>`
+  if (el) el.outerHTML = html
+  else $('posts').insertAdjacentHTML('beforeend', html)
+  $('posts').scrollTop = $('posts').scrollHeight
 }
 
 // --- discussion --------------------------------------------------------------
@@ -332,11 +436,10 @@ function wire() {
   $('explainBtn').onclick = () => askExplain(false)
   $('explainMeBtn').onclick = () => askExplain(true)
 
+
   $('graphBtn').onclick = () => {
-    // A toggle. Going into the graph and not being able to get back out was
-    // the bug; the button now says which way it goes.
-    const back = state.stage.kind === 'graph'
-    const next = back
+    // A toggle. Going into the graph with no way back out was the bug.
+    const next = state.stage.kind === 'graph'
       ? { ...state.stage, kind: state.stage.doc_id ? 'reading' : 'idle' }
       : { ...state.stage, kind: 'graph' }
     if (isLeader()) send({ intent: 'stage', ...next })
