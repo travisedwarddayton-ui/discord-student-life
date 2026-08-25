@@ -112,6 +112,11 @@ KG_MERGE_COSINE = float(os.environ.get("ACC_KG_MERGE_COSINE", "0.90"))
 KG_MAX_TOKENS = int(os.environ.get("ACC_KG_MAX_TOKENS", "2000"))
 
 MAX_UPLOAD_BYTES = int(os.environ.get("ACC_MAX_UPLOAD_BYTES", str(40 * 1024 * 1024)))
+# How much of a document the stage will hold at once. Big enough that ordinary
+# readings arrive whole, small enough that one enormous upload cannot lock up
+# everybody's browser.
+READER_MAX_CHARS = int(os.environ.get("ACC_READER_MAX_CHARS", str(400_000)))
+
 RETRIEVE_K = int(os.environ.get("ACC_RETRIEVE_K", "8"))
 
 PORT = int(os.environ.get("ACC_PORT", "8151"))

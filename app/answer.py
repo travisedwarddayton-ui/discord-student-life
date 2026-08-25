@@ -13,10 +13,9 @@ from __future__ import annotations
 import re
 from typing import Any, TypedDict
 
-import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import config, store
+from . import config, llm, store
 from .embed import get_embedder
 
 # LanceDB returns L2 distance for a normalised-vector index; anything past this
@@ -27,7 +26,6 @@ MAX_DISTANCE = 1.15
 # pedagogically then a concrete example, with the grounding requirement made
 # explicit because here the answer goes to a room rather than to one reader.
 EXPLAIN_SYSTEM = (
-    f"{config.NO_THINK}\n"
     "A student has selected a passage and asked what it means. Explain it "
     "plainly, as a good teacher would, then give one concrete example. "
     "Stay inside the sources supplied: the selection itself and the passages "
@@ -80,22 +78,9 @@ async def generate(state: AnswerState) -> AnswerState:
         f"[{i + 1}] ({h['filename']}, p.{h['page']})\n{h['text'][:1600]}"
         for i, h in enumerate(state["hits"])
     )
-    async with httpx.AsyncClient(timeout=120) as client:
-        r = await client.post(config.LLM_URL, json={
-            "model": config.LLM_MODEL,
-            "messages": [
-                {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": f"Sources:\n{sources}\n\nQuestion: {state['question']}"},
-            ],
-            "temperature": 0.3, "max_tokens": config.ANSWER_MAX_TOKENS,
-        })
-    if r.status_code != 200:
-        raise RuntimeError(f"llm {r.status_code}: {r.text[:200]}")
-    choice = r.json()["choices"][0]
-    content = choice["message"].get("content")
-    if not content:
-        raise RuntimeError(
-            f"model returned no content (finish_reason={choice.get('finish_reason')})")
+    content = await llm.complete(
+        f"Sources:\n{sources}\n\nQuestion: {state['question']}",
+        system=SYSTEM, max_tokens=config.ANSWER_MAX_TOKENS, temperature=0.3)
     state["answer"] = content.strip()
     return state
 
@@ -164,24 +149,9 @@ async def explain(tenant_id: str, selection: str, doc_id: str = "",
     sources = "\n\n".join(
         f"[{i + 1}] ({h['filename']}, p.{h['page']})\n{h['text'][:1200]}"
         for i, h in enumerate(around))
-    async with httpx.AsyncClient(timeout=120) as client:
-        r = await client.post(config.LLM_URL, json={
-            "model": config.LLM_MODEL,
-            "messages": [
-                {"role": "system", "content": EXPLAIN_SYSTEM},
-                {"role": "user", "content":
-                    f"Selected passage:\n\"{selection[:1500]}\"\n\n"
-                    f"Surrounding sources:\n{sources}"},
-            ],
-            "temperature": 0.3, "max_tokens": config.ANSWER_MAX_TOKENS,
-            "chat_template_kwargs": {"enable_thinking": False},
-        })
-    if r.status_code != 200:
-        raise RuntimeError(f"llm {r.status_code}: {r.text[:200]}")
-    choice = r.json()["choices"][0]
-    content = choice["message"].get("content")
-    if not content:
-        raise RuntimeError(f"model returned no content (finish_reason={choice.get('finish_reason')})")
+    content = await llm.complete(
+        f"Selected passage:\n\"{selection[:1500]}\"\n\nSurrounding sources:\n{sources}",
+        system=EXPLAIN_SYSTEM, max_tokens=config.ANSWER_MAX_TOKENS, temperature=0.3)
 
     used = {int(n) for n in re.findall(r"\[(\d+)\]", content)}
     return {

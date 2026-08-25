@@ -36,16 +36,14 @@ room's material leaves the box.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 import unicodedata
 import uuid
 from typing import Any, TypedDict
 
-import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import config, store
+from . import config, llm, store
 from .embed import get_embedder
 
 KINDS = ("person", "place", "work", "org", "concept", "event", "other")
@@ -222,49 +220,6 @@ def cosine(a, b) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
-async def _complete(prompt: str, *, max_tokens: int | None = None) -> str:
-    async with httpx.AsyncClient(timeout=180) as client:
-        r = await client.post(config.LLM_URL, json={
-            "model": config.LLM_MODEL,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.1,
-            "max_tokens": max_tokens or config.KG_MAX_TOKENS,
-            # Both switches, because neither is sufficient alone on this build.
-            # The /no_think line at the top of every prompt is the convention
-            # app/qwen.py uses in the NYU app, and its own comment records that
-            # Qwen ignores it for inferential prompts. Measured here: with the
-            # line alone the reply comes back finish_reason=length and a null
-            # content; with the template flag it answers in about 700 tokens.
-            "chat_template_kwargs": {"enable_thinking": False},
-        })
-    if r.status_code != 200:
-        raise RuntimeError(f"llm {r.status_code}: {r.text[:200]}")
-    choice = r.json()["choices"][0]
-    content = choice["message"].get("content")
-    if not content:
-        raise RuntimeError(f"empty reply (finish_reason={choice.get('finish_reason')})")
-    return content
-
-
-def _json_object(text: str) -> dict:
-    fenced = re.search(r"```(?:json)?\s*(.+?)```", text, re.S)
-    if fenced:
-        text = fenced.group(1)
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError("no JSON object in reply")
-    return json.loads(text[start:end + 1])
-
-
-async def _ask(prompt: str, key: str, *, max_tokens: int = 200) -> bool:
-    """A yes or no question. An answer we could not obtain is a no, because
-    every caller here is deciding whether to keep something."""
-    try:
-        return bool(_json_object(await _complete(prompt, max_tokens=max_tokens)).get(key))
-    except Exception:
-        return False
-
-
 # --- nodes -------------------------------------------------------------------
 
 def select(state: KGState) -> KGState:
@@ -299,7 +254,7 @@ async def entities(state: KGState) -> KGState:
     found: list[dict] = []
     for c in state["passages"]:
         try:
-            parsed = _json_object(await _complete(ENTITIES % c["text"][:1100]))
+            parsed = llm.json_object(await llm.complete(ENTITIES % c["text"][:1100]))
         except Exception:
             continue
         for e in parsed.get("e", [])[:12]:
@@ -328,7 +283,7 @@ async def relations(state: KGState) -> KGState:
             continue
         names = ", ".join(sorted({e["name"] for e in here})[:14])
         try:
-            parsed = _json_object(await _complete(RELATIONS % (names, c["text"][:1100])))
+            parsed = llm.json_object(await llm.complete(RELATIONS % (names, c["text"][:1100])))
         except Exception:
             continue
         known = {normalise(e["name"]): e["name"] for e in here}
@@ -376,7 +331,7 @@ async def attest(state: KGState) -> KGState:
     kept = []
     for r in state.get("grounded", []):
         statement = f"{r['subject']} {r['predicate']} {r['object']}."
-        if await _ask(ATTEST % (statement, r["chunk"]["text"][:900]), "supported"):
+        if await llm.yes_no(ATTEST % (statement, r["chunk"]["text"][:900]), "supported"):
             kept.append(r)
     state["attested"] = kept
     total = len(state.get("grounded") or [])
@@ -434,7 +389,7 @@ async def canonicalise(state: KGState) -> KGState:
 
         merged = exact
         if merged is None and best is not None and score >= config.KG_MERGE_COSINE:
-            if await _ask(MERGE % (e["name"], e["definition"] or "no definition",
+            if await llm.yes_no(MERGE % (e["name"], e["definition"] or "no definition",
                                    best["label"], best.get("definition") or "no definition"),
                           "same"):
                 merged = best
@@ -473,7 +428,7 @@ async def coverage(state: KGState) -> KGState:
             continue
         seen = {normalise(h) for h in here}
         try:
-            parsed = _json_object(await _complete(
+            parsed = llm.json_object(await llm.complete(
                 COVERAGE % (", ".join(here[:16]), c["text"][:1100])))
         except Exception:
             continue

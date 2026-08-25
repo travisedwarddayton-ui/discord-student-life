@@ -390,6 +390,47 @@ def unfiled_documents(tenant_id: str) -> list[dict]:
     return [d for d in list_documents(tenant_id) if d["doc_id"] not in linked]
 
 
+def document_text(tenant_id: str, doc_id: str) -> dict:
+    """The whole document, in reading order, page by page.
+
+    A reader that pages is a reader that hides where it is. Handing over the
+    text in one piece lets the stage scroll like a document instead of like a
+    slideshow, and the page numbers survive as anchors so a citation still
+    lands somewhere.
+    """
+    tenant_id = _require(tenant_id)
+    rows = table(config.T_CHUNKS).search().where(
+        f"tenant_id = '{_escape(tenant_id)}' AND doc_id = '{_escape(doc_id)}'"
+    ).limit(5000).to_list()
+    rows.sort(key=lambda r: int(r.get("ordinal") or 0))
+
+    pages: dict[int, list[str]] = {}
+    for r in rows:
+        pages.setdefault(int(r.get("page") or 1), []).append(r["text"])
+
+    ordered = sorted(pages)
+    total = 0
+    out = []
+    for p in ordered:
+        body = "\n\n".join(pages[p])
+        # A long document is still a document, but the room does not need all
+        # of it in the DOM at once. Say what was left out rather than trailing
+        # off silently.
+        if total + len(body) > config.READER_MAX_CHARS:
+            break
+        total += len(body)
+        out.append({"page": p, "text": body})
+
+    return {
+        "doc_id": doc_id,
+        "filename": rows[0]["filename"] if rows else "",
+        "pages": max(ordered) if ordered else 1,
+        "pages_with_text": ordered,
+        "sections": out,
+        "truncated_after": out[-1]["page"] if out and len(out) < len(ordered) else 0,
+    }
+
+
 # --- classroom posts ---------------------------------------------------------
 
 def add_post(row: dict) -> None:
@@ -441,14 +482,20 @@ def page_text(tenant_id: str, doc_id: str, page: int) -> dict:
         f"AND page = {int(page)}"
     ).limit(200).to_list()
     rows.sort(key=lambda r: int(r.get("ordinal") or 0))
-    pages = [int(r.get("page") or 1) for r in table(config.T_CHUNKS).search().where(
+    every = table(config.T_CHUNKS).search().where(
         f"tenant_id = '{_escape(tenant_id)}' AND doc_id = '{_escape(doc_id)}'"
-    ).limit(5000).to_list()]
+    ).limit(5000).to_list()
+    pages = [int(r.get("page") or 1) for r in every]
     return {
         "doc_id": doc_id,
         "page": int(page),
         "pages": max(pages) if pages else 1,
-        "filename": rows[0]["filename"] if rows else "",
+        # Which pages actually have indexed text. A title page, a plate, or a
+        # page whose text fell below the chunk floor has none, and opening a
+        # document on one of those makes a working reader look broken.
+        "pages_with_text": sorted(set(pages)),
+        "filename": (rows[0]["filename"] if rows else
+                     (every[0]["filename"] if every else "")),
         "text": "\n\n".join(r["text"] for r in rows),
     }
 

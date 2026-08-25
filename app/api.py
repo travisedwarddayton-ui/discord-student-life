@@ -202,6 +202,12 @@ async def knowledge_graph(classroom_id: str = "", doc_id: str = "",
     return store.graph(scope_of(classroom_id, tenant_id), doc_id)
 
 
+@app.get("/acc/api/document")
+async def document(doc_id: str, classroom_id: str = "", tenant_id: str = Depends(tenant)):
+    """A whole document for the stage to scroll through."""
+    return store.document_text(scope_of(classroom_id, tenant_id), doc_id)
+
+
 @app.get("/acc/api/posts")
 async def posts(classroom_id: str, anchor_kind: str = "", anchor_id: str = "",
                 _: str = Depends(tenant)):

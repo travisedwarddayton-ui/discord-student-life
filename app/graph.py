@@ -20,11 +20,10 @@ import json
 import uuid
 from typing import Any, TypedDict
 
-import httpx
 from langgraph.graph import END, START, StateGraph
 
 from . import chunk as chunking
-from . import config, extract, ocr, store
+from . import config, extract, llm, ocr, store
 from .embed import EmbedderDown, get_embedder
 
 
@@ -194,25 +193,12 @@ async def _probe_questions(passages: list[str]) -> list[str]:
         "phrasing. Reply with a JSON array of strings, nothing else.\n\n"
         + "\n\n".join(f"{i + 1}. {p[:900]}" for i, p in enumerate(passages))
     )
-    async with httpx.AsyncClient(timeout=90) as client:
-        r = await client.post(config.LLM_URL, json={
-            "model": config.LLM_MODEL,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2, "max_tokens": config.VERIFY_MAX_TOKENS,
-        })
-    if r.status_code != 200:
-        raise RuntimeError(f"llm {r.status_code}")
-    choice = r.json()["choices"][0]
-    text = choice["message"].get("content")
-    if not text:
-        # A truncated reply carries a null content. Saying so beats an
-        # AttributeError that reads like a parsing bug three frames away.
-        raise RuntimeError(f"empty reply (finish_reason={choice.get('finish_reason')})")
+    text = await llm.complete(prompt, max_tokens=config.VERIFY_MAX_TOKENS,
+                              temperature=0.2)
     start, end = text.find("["), text.rfind("]")
     if start == -1 or end == -1:
         raise RuntimeError("model did not return a JSON array")
-    parsed = json.loads(text[start:end + 1])
-    return [str(q) for q in parsed][:len(passages)]
+    return [str(q) for q in json.loads(text[start:end + 1])][:len(passages)]
 
 
 async def verify(state: IngestState) -> IngestState:
