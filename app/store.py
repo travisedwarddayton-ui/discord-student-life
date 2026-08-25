@@ -131,6 +131,45 @@ POSTS = pa.schema([
     ("created_at", pa.string()),
 ])
 
+NODES = pa.schema([
+    ("node_id", pa.string()),       # stable: scope + normalised label
+    ("scope", pa.string()),         # the room, so two rooms never share a graph
+    ("label", pa.string()),         # as first seen, for display
+    ("norm", pa.string()),          # what merging compares
+    ("kind", pa.string()),          # person | place | work | org | concept | event | other
+    ("definition", pa.string()),    # what merging compares, embedded below
+    ("vector", pa.list_(pa.float32(), config.EMBED_DIM)),
+    ("ambiguous", pa.bool_()),      # looked like an existing entity; the model said no
+    ("mentions", pa.int64()),       # how many attested edges touch it
+    ("first_doc_id", pa.string()),
+    ("created_at", pa.string()),
+])
+
+EDGES = pa.schema([
+    ("edge_id", pa.string()),       # stable: scope + subject + predicate + object
+    ("scope", pa.string()),
+    ("subject_id", pa.string()),
+    ("object_id", pa.string()),
+    ("predicate", pa.string()),
+    ("doc_id", pa.string()),        # where it came from
+    ("chunk_id", pa.string()),      # the passage that grounds it
+    ("page", pa.int64()),
+    ("quote", pa.string()),         # the sentence it was read out of
+    ("subject_surface", pa.string()),  # as the passage wrote it, which is not
+    ("object_surface", pa.string()),   # the canonical label once entities merge
+    ("span_start", pa.int64()),     # character span in the passage, so a reader
+    ("span_end", pa.int64()),       # can be taken to the exact place
+    ("created_at", pa.string()),
+])
+
+KG_RUNS = pa.schema([
+    ("scope", pa.string()),
+    ("doc_id", pa.string()),
+    ("chunk_id", pa.string()),
+    ("text_hash", pa.string()),     # the idempotency key: unchanged text is skipped
+    ("extracted_at", pa.string()),
+])
+
 CATALOG = pa.schema([
     ("entity", pa.string()), ("layer", pa.string()), ("status", pa.string()),
     ("implemented_by", pa.string()), ("grain", pa.string()), ("role", pa.string()),
@@ -146,6 +185,9 @@ _SCHEMAS = {
     config.T_ASSIGNMENTS: ASSIGNMENTS,
     config.T_LINKS: LINKS,
     config.T_POSTS: POSTS,
+    config.T_NODES: NODES,
+    config.T_EDGES: EDGES,
+    config.T_KG_RUNS: KG_RUNS,
 }
 
 _db = None
@@ -205,10 +247,18 @@ def list_documents(tenant_id: str) -> list[dict]:
 
 
 def delete_document(tenant_id: str, doc_id: str) -> None:
+    """Remove a document and everything derived from it.
+
+    The graph contribution and the extraction tombstones go too. Leaving them
+    is worse than it sounds: the edges become unciteable because the passage
+    they point at is gone, and the tombstones make a later re-upload of the
+    same file look already-read, so it silently never gets extracted.
+    """
     tenant_id = _require(tenant_id)
-    scope = f"tenant_id = '{_escape(tenant_id)}' AND doc_id = '{_escape(doc_id)}'"
-    table(config.T_CHUNKS).delete(scope)
-    table(config.T_DOCUMENTS).delete(scope)
+    where = f"tenant_id = '{_escape(tenant_id)}' AND doc_id = '{_escape(doc_id)}'"
+    table(config.T_CHUNKS).delete(where)
+    table(config.T_DOCUMENTS).delete(where)
+    drop_graph(tenant_id, doc_id)
 
 
 # --- chunks ------------------------------------------------------------------
@@ -403,6 +453,113 @@ def page_text(tenant_id: str, doc_id: str, page: int) -> dict:
     }
 
 
+def chunks_for(tenant_id: str, doc_id: str) -> list[dict]:
+    """Every indexed passage of one document, in reading order."""
+    tenant_id = _require(tenant_id)
+    rows = table(config.T_CHUNKS).search().where(
+        f"tenant_id = '{_escape(tenant_id)}' AND doc_id = '{_escape(doc_id)}'"
+    ).limit(5000).to_list()
+    rows.sort(key=lambda r: int(r.get("ordinal") or 0))
+    return [{k: r[k] for k in ("chunk_id", "doc_id", "ordinal", "page", "text", "filename")}
+            for r in rows]
+
+
+# --- knowledge graph ---------------------------------------------------------
+
+def upsert_nodes(rows: list[dict]) -> None:
+    """Merge by node_id, which is derived from the normalised label, so the
+    same entity arriving from a second document becomes the same node rather
+    than a twin. That merging is the whole point: one room, one graph, however
+    many people uploaded into it."""
+    if not rows:
+        return
+    t = table(config.T_NODES)
+    ids = ", ".join(f"'{_escape(r['node_id'])}'" for r in rows)
+    existing = {r["node_id"]: r for r in
+                t.search().where(f"node_id IN ({ids})").limit(len(rows) * 2).to_list()}
+    merged = []
+    for r in rows:
+        prior = existing.get(r["node_id"])
+        if prior:
+            r = {**r, "label": prior["label"] or r["label"],
+                 "mentions": int(prior["mentions"] or 0) + int(r["mentions"] or 0),
+                 "first_doc_id": prior["first_doc_id"] or r["first_doc_id"],
+                 "created_at": prior["created_at"] or r["created_at"]}
+        merged.append(r)
+    t.delete(f"node_id IN ({ids})")
+    t.add(merged)
+
+
+def upsert_edges(rows: list[dict]) -> None:
+    """Idempotent on edge_id, so re-running extraction over the same document
+    corrects the graph instead of thickening it."""
+    if not rows:
+        return
+    t = table(config.T_EDGES)
+    ids = ", ".join(f"'{_escape(r['edge_id'])}'" for r in rows)
+    t.delete(f"edge_id IN ({ids})")
+    t.add(rows)
+
+
+def nodes_in_scope(scope: str) -> list[dict]:
+    """The room's entity set, with definitions and vectors, for merging against."""
+    scope = _require(scope)
+    return table(config.T_NODES).search().where(
+        f"scope = '{_escape(scope)}'").limit(5000).to_list()
+
+
+def extracted_hashes(scope: str, doc_id: str) -> set[str]:
+    """Which passages of this document have already been read into the graph."""
+    scope = _require(scope)
+    rows = table(config.T_KG_RUNS).search().where(
+        f"scope = '{_escape(scope)}' AND doc_id = '{_escape(doc_id)}'"
+    ).limit(20000).to_list()
+    return {r["text_hash"] for r in rows}
+
+
+def record_extractions(rows: list[dict]) -> None:
+    if not rows:
+        return
+    t = table(config.T_KG_RUNS)
+    ids = ", ".join(f"'{_escape(r['chunk_id'])}'" for r in rows)
+    t.delete(f"chunk_id IN ({ids})")
+    t.add(rows)
+
+
+def graph(scope: str, doc_id: str = "") -> dict:
+    """The room's graph, or one document's slice of it."""
+    scope = _require(scope)
+    where = f"scope = '{_escape(scope)}'"
+    edge_where = where + (f" AND doc_id = '{_escape(doc_id)}'" if doc_id else "")
+    edges = table(config.T_EDGES).search().where(edge_where).limit(4000).to_list()
+    nodes = table(config.T_NODES).search().where(where).limit(4000).to_list()
+    if doc_id:
+        touched = {e["subject_id"] for e in edges} | {e["object_id"] for e in edges}
+        nodes = [n for n in nodes if n["node_id"] in touched]
+    nodes.sort(key=lambda n: -int(n.get("mentions") or 0))
+    return {
+        "nodes": [{k: n[k] for k in
+                   ("node_id", "label", "kind", "mentions", "definition", "ambiguous")}
+                  for n in nodes],
+        "edges": [{k: e[k] for k in
+                   ("edge_id", "subject_id", "object_id", "predicate", "doc_id", "page",
+                    "quote", "chunk_id", "span_start", "span_end",
+                    "subject_surface", "object_surface")}
+                  for e in edges],
+    }
+
+
+def drop_graph(scope: str, doc_id: str) -> None:
+    """Remove one document's contribution. Nodes are left alone: another
+    document may still reference them, and an orphan node is cheaper to ignore
+    than a dangling edge is to debug."""
+    scope = _require(scope)
+    table(config.T_EDGES).delete(
+        f"scope = '{_escape(scope)}' AND doc_id = '{_escape(doc_id)}'")
+    table(config.T_KG_RUNS).delete(
+        f"scope = '{_escape(scope)}' AND doc_id = '{_escape(doc_id)}'")
+
+
 # --- catalog -----------------------------------------------------------------
 
 _CATALOG_ROWS = [
@@ -426,6 +583,16 @@ _CATALOG_ROWS = [
          role="what the class wrote about a reading or an assignment",
          answers="what did this class make of this passage; who contributed",
          gotchas="append only, and keyed on classroom_id which is the channel, not the session"),
+    dict(entity=config.T_NODES, layer="core", status="live",
+         implemented_by="accelerator-rag/app/kgraph.py", grain="one row per entity per room",
+         role="entities the room's material talks about",
+         answers="what is this body of material about; what recurs across documents",
+         gotchas="node_id is derived from the normalised label, so merging is by name and homonyms collide"),
+    dict(entity=config.T_EDGES, layer="core", status="live",
+         implemented_by="accelerator-rag/app/kgraph.py", grain="one row per grounded relation",
+         role="relations between entities, each carrying the passage it was read from",
+         answers="how are two things connected, and where does it say so",
+         gotchas="every edge survived a grounding check; ungrounded ones are dropped, not stored"),
 ]
 
 
@@ -433,7 +600,8 @@ def refresh_catalog() -> None:
     """Rebuild the tenant catalog so catalog-first navigation works here too."""
     counts = {}
     conn = db()
-    for name in (config.T_DOCUMENTS, config.T_CHUNKS, config.T_JOBS, config.T_POSTS):
+    for name in (config.T_DOCUMENTS, config.T_CHUNKS, config.T_JOBS, config.T_POSTS,
+                 config.T_NODES, config.T_EDGES, config.T_KG_RUNS):
         counts[name] = table(name).count_rows() if name in conn.table_names() else 0
     t = table(config.T_CATALOG)
     t.delete("entity IS NOT NULL")

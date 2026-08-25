@@ -25,6 +25,12 @@ T_ASSIGNMENTS = "acc_assignments"
 T_LINKS = "acc_reading_links"
 # What the class said about the work. Durable, unlike anything in classroom.py.
 T_POSTS = "acc_posts"
+# The knowledge graph the room builds out of what it uploaded.
+T_NODES = "acc_nodes"
+T_EDGES = "acc_edges"
+# Tombstones: which passages have already been read into the graph, so a
+# re-run skips them instead of paying for them again.
+T_KG_RUNS = "acc_kg_runs"
 
 # Confidence below which a reading is left unfiled rather than guessed into an
 # assignment. Filing a reading under the wrong week is worse than not filing it.
@@ -45,7 +51,17 @@ LOCAL_EMBED_URL = os.environ.get("ACC_LOCAL_EMBED_URL", "http://localhost:8002/v
 # --- generation --------------------------------------------------------------
 # Serving inference stays on the GPU.
 LLM_URL = os.environ.get("ACC_LLM_URL", "http://localhost:8000/v1/chat/completions")
-LLM_MODEL = os.environ.get("ACC_LLM_MODEL", "qwen3-30b")
+# Both ids on :8000 resolve to cyankiwi/Qwen3.8-27B-AWQ-INT4. The older
+# "qwen3-30b" alias names a model that is no longer what is being served.
+LLM_MODEL = os.environ.get("ACC_LLM_MODEL", "qwen3.8-27b")
+# The served context. Every prompt in this service is sized against it rather
+# than discovered by truncation at runtime.
+LLM_CONTEXT = int(os.environ.get("ACC_LLM_CONTEXT", "24576"))
+# Qwen 3.8 reasons before answering and charges that reasoning against
+# max_tokens, which arrives as a null content rather than as an error. The
+# convention that turns it off is a /no_think line at the top of the prompt,
+# the same one app/qwen.py uses in the NYU app.
+NO_THINK = "/no_think"
 
 # --- ingest graph budgets ----------------------------------------------------
 CHUNK_CHARS = int(os.environ.get("ACC_CHUNK_CHARS", "1400"))
@@ -77,16 +93,28 @@ OCR_MAX_PAGES = int(os.environ.get("ACC_OCR_MAX_PAGES", "40"))
 TESSERACT_BIN = os.environ.get("ACC_TESSERACT_BIN", "tesseract")
 MAGICK_BIN = os.environ.get("ACC_MAGICK_BIN", "convert")
 
+# --- knowledge graph ---------------------------------------------------------
+# Extraction is many model calls per document on a card that is also answering
+# questions, so the passage budget is the difference between a minute and an
+# afternoon. Passages are sampled evenly across the document rather than taken
+# from the front, so the graph reflects the whole thing.
+KG_PASSAGE_BUDGET = int(os.environ.get("ACC_KG_PASSAGES", "24"))
+# Cosine on the embedded definition, above which two entities are put to the
+# model as a possible merge. The source research settled on 0.70, but that was
+# tuned for a different embedding model and does not transfer: measured over
+# 1,431 distinct pairs from voyage-3-large on short definitions, the median is
+# 0.669 and 29% of pairs already clear 0.70, so that threshold proposes a merge
+# for almost everything and spends a model call rejecting it. p99 is 0.900.
+# The threshold's job is to keep the call budget sane; the model does the
+# deciding, and it still refuses close-looking pairs like "phone" and "laptop"
+# at 0.918.
+KG_MERGE_COSINE = float(os.environ.get("ACC_KG_MERGE_COSINE", "0.90"))
+KG_MAX_TOKENS = int(os.environ.get("ACC_KG_MAX_TOKENS", "2000"))
+
 MAX_UPLOAD_BYTES = int(os.environ.get("ACC_MAX_UPLOAD_BYTES", str(40 * 1024 * 1024)))
 RETRIEVE_K = int(os.environ.get("ACC_RETRIEVE_K", "8"))
 
 PORT = int(os.environ.get("ACC_PORT", "8151"))
-
-# --- upstream app ------------------------------------------------------------
-# The existing server-rendered Accelerator UI. Proxied through app/shim.py so the
-# Activity serves the real Course -> Assignment -> Reading screens instead of a
-# second implementation. Blank disables the mount.
-UPSTREAM_APP = os.environ.get("ACC_UPSTREAM_APP", "http://localhost:8091")
 
 # --- classroom ---------------------------------------------------------------
 # A class is a channel. The Discord instance_id changes on every launch, so it

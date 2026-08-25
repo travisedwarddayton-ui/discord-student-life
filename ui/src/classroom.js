@@ -1,3 +1,6 @@
+import { DiscordSDK } from '@discord/embedded-app-sdk'
+import { drawGraph } from './graphview.js'
+
 // Inside the iframe every request carries the /.proxy prefix, which Discord
 // strips before it reaches the service. Outside Discord it must be absent, so
 // the same bundle runs in a plain browser for local testing.
@@ -10,7 +13,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
 const state = {
   token: null, me: null, classroomId: null, courseId: '',
   leader: '', mode: 'follow', stage: { kind: 'idle' }, roster: [],
-  seq: 0, ws: null, localPage: null,
+  seq: 0, ws: null, localPage: null, sessionDocs: new Set(),
 }
 
 const isLeader = () => state.me && state.me === state.leader
@@ -21,19 +24,30 @@ const shownPage = () =>
 
 // --- connect -----------------------------------------------------------------
 
-// The Discord handshake happened once at the launch URL, in entry.js, because
-// that is the only page the SDK can talk from. This page just picks up what it
-// left. No SDK here at all, which is also why the bundle is small.
-function session() {
-  const raw = sessionStorage.getItem('acc.session')
-  if (!raw) {
-    throw new Error(
-      'No Discord session in this tab. Open the classroom from the course ' +
-      'pages inside the Activity rather than by its address.')
-  }
-  const s = JSON.parse(raw)
-  state.token = s.token
-  state.classroomId = s.classroomId
+// The room is the Activity's launch URL, which is the only page the SDK can
+// complete its handshake from: it reads frame_id and instance_id out of
+// location.search, and any navigation away from the launch URL drops them and
+// leaves the SDK hanging with no error.
+async function connect() {
+  const cfg = await (await fetch(api('/acc/api/config'))).json()
+  if (!cfg.client_id) throw new Error('DISCORD_CLIENT_ID is not set on the server')
+
+  const sdk = new DiscordSDK(cfg.client_id)
+  await sdk.ready()
+  const { code } = await sdk.commands.authorize({
+    client_id: cfg.client_id, response_type: 'code', state: '', prompt: 'none',
+    scope: ['identify'],
+  })
+  const { access_token } = await (await fetch(api('/acc/api/token'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+  })).json()
+  state.token = access_token
+  await sdk.commands.authenticate({ access_token })
+
+  // The room is the channel. instance_id changes on every launch and could
+  // never identify the room itself.
+  state.classroomId = `${sdk.guildId || 'dm'}:${sdk.channelId}`
 }
 
 function openSocket() {
@@ -63,7 +77,20 @@ function onEvent(m) {
     case 'snapshot':
       state.me = m.you; state.leader = m.leader; state.mode = m.mode
       state.stage = m.stage; state.roster = m.roster; state.courseId = m.course_id
+      state.sessionDocs = new Set(m.session_docs || [])
       renderAll(); loadStage(); break
+    case 'document':
+      // Someone else uploaded. Everyone's shelf updates without a refresh,
+      // which is the whole point of doing this in a room.
+      state.sessionDocs = new Set(m.session_docs || [])
+      setStatus(`${m.document.filename} added`)
+      loadShelf(); break
+    case 'graph_progress':
+      setStatus(m.state === 'reading' ? `reading ${m.filename} into the graph`
+        : m.state === 'failed' ? `could not read ${m.filename || 'that'}: ${m.detail || ''}`
+        : `${m.filename}: ${m.nodes} things, ${m.edges} connections`)
+      if (state.stage.kind === 'graph' && m.state === 'done') loadStage()
+      break
     case 'roster':
       state.roster = m.roster; state.leader = m.leader; renderRoster(); renderBar(); break
     case 'stage':
@@ -100,6 +127,7 @@ function renderRoster() {
 async function loadStage() {
   const s = state.stage
   const stage = $('stage')
+  if (s.kind === 'graph') return loadGraph()
   if (s.kind === 'idle' || !s.doc_id) {
     stage.innerHTML = `<div class="empty">
       <p>Nothing on the board yet.</p>
@@ -121,6 +149,22 @@ async function loadStage() {
   $('pageNo').textContent = `${d.page} / ${d.pages}`
   send({ intent: 'posts', anchor_kind: 'reading', anchor_id: s.doc_id })
 }
+
+// --- the graph ---------------------------------------------------------------
+
+async function loadGraph() {
+  $('stageTitle').textContent = 'What the material is about'
+  $('pageNo').textContent = ''
+  const r = await fetch(
+    api(`/acc/api/graph?classroom_id=${encodeURIComponent(state.classroomId)}`),
+    { headers: { Authorization: `Bearer ${state.token}` } })
+  const g = await r.json()
+  $('stage').innerHTML = g.nodes.length
+    ? drawGraph(g)
+    : `<div class="empty"><p>No graph yet.</p>
+         <p class="dim">Upload something and the room reads it into one.</p></div>`
+}
+
 
 function turnPage(delta) {
   const next = Math.max(1, shownPage() + delta)
@@ -160,8 +204,10 @@ async function loadShelf() {
   $('shelf').innerHTML = documents.length
     ? documents.map((d) => `<li><button class="doc" data-doc="${esc(d.doc_id)}"
         data-name="${esc(d.filename)}" ${d.status === 'ready' ? '' : 'disabled'}>
-        <span class="nm">${esc(d.filename)}</span>
-        <span class="meta dim">${d.status === 'ready' ? `${d.pages} pages` : esc(d.detail || d.status)}</span>
+        <span class="nm">${esc(d.filename)}${
+          state.sessionDocs.has(d.doc_id) ? '<span class="new">new</span>' : ''}</span>
+        <span class="meta dim">${d.status === 'ready' ? `${d.pages} pages`
+          : esc(d.detail || d.status)}</span>
       </button></li>`).join('')
     : '<li class="empty dim">No material yet. Drop a reading, or photograph one.</li>'
 }
@@ -194,6 +240,10 @@ function renderAll() { renderRoster(); renderBar(); loadShelf() }
 function wire() {
   $('prev').onclick = () => turnPage(-1)
   $('next').onclick = () => turnPage(1)
+  $('graphBtn').onclick = () => {
+    if (isLeader()) send({ intent: 'stage', kind: 'graph' })
+    else { state.stage = { ...state.stage, kind: 'graph' }; loadStage() }
+  }
   $('modeBtn').onclick = () =>
     send({ intent: 'mode', mode: state.mode === 'follow' ? 'free' : 'follow' })
   $('handBtn').onclick = (e) => {
@@ -232,7 +282,7 @@ function wire() {
 async function boot() {
   try {
     wire()
-    session()
+    await connect()
     openSocket()
     document.body.classList.remove('booting')
   } catch (err) {

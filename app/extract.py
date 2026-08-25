@@ -20,7 +20,7 @@ class Page:
 
 
 class UnsupportedType(Exception):
-    pass
+    """Kept for callers that still distinguish it. Nothing raises it now."""
 
 
 Extractor = Callable[[bytes], list[Page]]
@@ -41,15 +41,24 @@ def supported() -> list[str]:
     return sorted(_EXT_ALIASES)
 
 
+UNKNOWN = "application/octet-stream"
+
+
 def resolve(mime: str | None, filename: str) -> str:
     """Filename extension wins over the browser-supplied MIME type, which is
-    routinely wrong or empty for drag-and-drop."""
+    routinely wrong or empty for drag-and-drop.
+
+    Nothing is refused. A room where someone drops a file and gets a 415 is a
+    room where people stop dropping files, so an unrecognised type falls
+    through to a handler that tries to read it as text and says so honestly
+    when it cannot. The document still lands on the shelf, labelled.
+    """
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext in _EXT_ALIASES:
         return _EXT_ALIASES[ext]
     if mime in _REGISTRY:
         return mime
-    raise UnsupportedType(f"{filename!r} ({mime or 'no mime'}); supported: {', '.join(supported())}")
+    return UNKNOWN
 
 
 def extract(mime: str, data: bytes) -> list[Page]:
@@ -118,3 +127,30 @@ def _image(data: bytes) -> list[Page]:
     rather than raising lets `assess` reach its own verdict and the graph route
     to recognition, which is where the text actually comes from."""
     return [Page(1, "")]
+
+
+# How much of an unknown file to sniff, and how much of that has to look like
+# text before it is treated as text rather than as a binary blob.
+_SNIFF_BYTES = 8192
+_TEXT_RATIO = 0.90
+
+
+@register(UNKNOWN)
+def _unknown(data: bytes) -> list[Page]:
+    """Last resort for a file type nobody registered.
+
+    Plenty of useful things are text wearing an unfamiliar extension: notes,
+    logs, source, csv, subtitles, exports. Those should read. A genuine binary
+    should not be mangled into noise, so it returns nothing and lets `assess`
+    say plainly that there is no readable text in it.
+    """
+    sample = data[:_SNIFF_BYTES]
+    if not sample:
+        return [Page(1, "")]
+    if b"\x00" in sample:                     # a null byte is not prose
+        return [Page(1, "")]
+    text = data.decode("utf-8", errors="replace")
+    printable = sum(1 for ch in text[:_SNIFF_BYTES] if ch.isprintable() or ch in "\n\r\t")
+    if printable / max(len(text[:_SNIFF_BYTES]), 1) < _TEXT_RATIO:
+        return [Page(1, "")]
+    return [Page(1, normalise(text))]

@@ -153,3 +153,27 @@ button.primary { background: var(--accent); border-color: var(--accent); }
   #shelfPane { display: none; }
   #talkPane { border-left: 0; border-top: 1px solid var(--line); max-height: 32vh; }
 }
+
+/* --- the graph ------------------------------------------------------------ */
+
+.graphwrap { display: grid; gap: .6rem; height: 100%; grid-template-rows: 1fr auto; }
+.graphwrap svg { width: 100%; height: 100%; min-height: 0; }
+.graphnote { margin: 0; text-align: center; font-size: .75rem; }
+.edge { stroke: var(--line); stroke-width: 1.1; }
+.node circle { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
+.node text {
+  fill: var(--text); font-size: 11px; text-anchor: middle;
+  paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round;
+}
+/* Kind is a hue, not a legend to memorise: it just stops one blob of blue. */
+.node.k-person circle  { fill: #e0913b; }
+.node.k-place  circle  { fill: #3ba55d; }
+.node.k-work   circle  { fill: #b45ee0; }
+.node.k-org    circle  { fill: #4aa3d8; }
+.node.k-event  circle  { fill: #d85e7a; }
+.node.k-other  circle  { fill: #7a808c; }
+
+#shelf .new {
+  margin-left: .35rem; font-size: .6rem; text-transform: uppercase;
+  letter-spacing: .05em; color: var(--accent); vertical-align: .1em;
+}

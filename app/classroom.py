@@ -127,6 +127,10 @@ class Classroom:
         self.stage = Stage()
         self.presence: dict[str, Presence] = {}
         self.subscribers: set[Subscriber] = set()
+        # The shelf is everything the room has ever been given. This is the
+        # subset that arrived while these people were in it, which is what
+        # someone means when they ask what was uploaded today.
+        self.session_docs: set[str] = set()
 
     # --- registry ------------------------------------------------------------
 
@@ -141,6 +145,12 @@ class Classroom:
         elif course_id and not room.course_id:
             room.course_id = course_id
         return room
+
+    @classmethod
+    def find(cls, classroom_id: str) -> "Classroom | None":
+        """Look without creating. An upload should tell a room that exists; it
+        should not conjure an empty one nobody is sitting in."""
+        return cls._rooms.get(classroom_id)
 
     @classmethod
     def rooms(cls) -> dict[str, "Classroom"]:
@@ -221,6 +231,13 @@ class Classroom:
         seat.hand = bool(raised)
         self.publish("roster", roster=self.roster(), leader=self.leader_id)
 
+    def note_upload(self, doc: dict) -> None:
+        self.session_docs.add(doc.get("doc_id", ""))
+        self.publish("document", document=doc, session_docs=sorted(self.session_docs))
+
+    def note_graph(self, progress: dict) -> None:
+        self.publish("graph_progress", **progress)
+
     # --- snapshot ------------------------------------------------------------
 
     def snapshot(self, member_id: str) -> dict:
@@ -234,4 +251,5 @@ class Classroom:
             "mode": self.mode,
             "stage": self.stage.public(),
             "roster": self.roster(),
+            "session_docs": sorted(self.session_docs),
         }

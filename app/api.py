@@ -1,4 +1,4 @@
-"""HTTP surface. Serves the Activity UI and the API from one origin, which keeps
+"""HTTP surface. Serves the room and the API from one origin, which keeps
 Discord's URL mapping to a single root entry.
 
 Tenancy is established here and nowhere else: the client sends the Discord
@@ -8,6 +8,7 @@ tenant, so a crafted request cannot read another student's material.
 """
 from __future__ import annotations
 
+import asyncio
 import pathlib
 
 import httpx
@@ -15,7 +16,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import answer, config, extract, graph, identity, realtime, shim, store
+from . import answer, classroom, config, extract, graph, identity, kgraph, realtime, store
 
 STATIC = pathlib.Path(__file__).parent / "static"
 
@@ -132,8 +133,34 @@ async def upload(file: UploadFile = File(...), classroom_id: str = Form(default=
         mime = extract.resolve(file.content_type, file.filename or "")
     except extract.UnsupportedType as exc:
         raise HTTPException(415, str(exc))
-    return await graph.ingest(scope_of(classroom_id, tenant_id),
-                              file.filename or "untitled", mime, data)
+    scope = scope_of(classroom_id, tenant_id)
+    result = await graph.ingest(scope, file.filename or "untitled", mime, data)
+
+    # Tell the room, then start reading. Both are fire and forget on purpose:
+    # whoever uploaded should get their response back the moment the document
+    # is searchable, not when the graph is finished.
+    room = classroom.Classroom.find(classroom_id) if classroom_id else None
+    if room is not None:
+        room.note_upload({
+            "doc_id": result.get("doc_id"), "filename": result.get("filename"),
+            "status": result.get("status"), "pages": result.get("pages"),
+            "chunks": result.get("chunks"), "detail": result.get("detail"),
+        })
+    if result.get("status") == "ready":
+        asyncio.create_task(_read_into_graph(scope, result, room))
+    return result
+
+
+async def _read_into_graph(scope: str, doc: dict, room) -> None:
+    """Background: turn a document into part of the room's graph."""
+    def progress(p):
+        if room is not None:
+            room.note_graph(p)
+    try:
+        await kgraph.build_for(scope, doc["doc_id"], doc.get("filename", ""), progress)
+    except Exception as exc:
+        print(f"[kgraph] {doc.get('filename')!r} failed: {exc!r}", flush=True)
+        progress({"state": "failed", "doc_id": doc["doc_id"], "detail": str(exc)[:300]})
 
 
 @app.get("/acc/api/documents")
@@ -168,6 +195,13 @@ async def page(doc_id: str, page: int = 1, classroom_id: str = "",
     return store.page_text(scope_of(classroom_id, tenant_id), doc_id, max(1, page))
 
 
+@app.get("/acc/api/graph")
+async def knowledge_graph(classroom_id: str = "", doc_id: str = "",
+                          tenant_id: str = Depends(tenant)):
+    """The room's graph, or one document's slice of it."""
+    return store.graph(scope_of(classroom_id, tenant_id), doc_id)
+
+
 @app.get("/acc/api/posts")
 async def posts(classroom_id: str, anchor_kind: str = "", anchor_id: str = "",
                 _: str = Depends(tenant)):
@@ -182,9 +216,11 @@ async def job(job_id: str):
     return row
 
 
+@app.get("/")
 @app.get("/acc/classroom")
-async def classroom_page():
-    """The room: faces, a stage, and the class working on the same thing."""
+async def room_page():
+    """The room is the product. It is also the Activity's launch URL, which is
+    the only page the Embedded App SDK can complete its handshake from."""
     return FileResponse(STATIC / "classroom.html")
 
 
@@ -201,11 +237,3 @@ app.include_router(realtime.router)
 
 # /static belongs to the upstream app; ours is namespaced to avoid the clash.
 app.mount("/acc-static", StaticFiles(directory=str(STATIC)), name="acc_static")
-# Vendored copies of the CDN assets the upstream app expects, served from our
-# own origin so the sandbox CSP allows them.
-app.mount("/vendor", StaticFiles(directory=str(STATIC / "vendor")), name="vendor")
-
-# The real Course -> Assignment -> Reading UI, proxied and repaired for the
-# iframe rather than reimplemented.
-if config.UPSTREAM_APP:
-    shim.mount(app, config.UPSTREAM_APP, prefix="")
