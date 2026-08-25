@@ -3,3 +3,4 @@ __pycache__/
 .env
 .run/
 ui/node_modules/
+tests/_camera_page.png

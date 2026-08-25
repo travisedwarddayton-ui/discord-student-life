@@ -113,6 +113,18 @@ LINKS = pa.schema([
     ("created_at", pa.string()),
 ])
 
+POSTS = pa.schema([
+    ("post_id", pa.string()),
+    ("classroom_id", pa.string()),  # the class, not the session: posts outlive a launch
+    ("anchor_kind", pa.string()),   # assignment | reading
+    ("anchor_id", pa.string()),     # assignment_id, or doc_id for a reading
+    ("page", pa.int64()),           # 0 when the anchor is not a page
+    ("member_id", pa.string()),
+    ("member_name", pa.string()),   # denormalised: a post survives the member leaving
+    ("text", pa.string()),
+    ("created_at", pa.string()),
+])
+
 CATALOG = pa.schema([
     ("entity", pa.string()), ("layer", pa.string()), ("status", pa.string()),
     ("implemented_by", pa.string()), ("grain", pa.string()), ("role", pa.string()),
@@ -127,6 +139,7 @@ _SCHEMAS = {
     config.T_COURSES: COURSES,
     config.T_ASSIGNMENTS: ASSIGNMENTS,
     config.T_LINKS: LINKS,
+    config.T_POSTS: POSTS,
 }
 
 _db = None
@@ -321,6 +334,55 @@ def unfiled_documents(tenant_id: str) -> list[dict]:
     return [d for d in list_documents(tenant_id) if d["doc_id"] not in linked]
 
 
+# --- classroom posts ---------------------------------------------------------
+
+def add_post(row: dict) -> None:
+    """Append only. A post is a thing someone said, so it is never rewritten by
+    a later one the way a derived row is."""
+    if not row.get("classroom_id"):
+        raise TenantRequired("a post must belong to a classroom")
+    table(config.T_POSTS).add([row])
+
+
+def list_posts(classroom_id: str, anchor_kind: str = "", anchor_id: str = "") -> list[dict]:
+    if not classroom_id:
+        raise TenantRequired("classroom_id is mandatory")
+    where = f"classroom_id = '{_escape(classroom_id)}'"
+    if anchor_kind:
+        where += f" AND anchor_kind = '{_escape(anchor_kind)}'"
+    if anchor_id:
+        where += f" AND anchor_id = '{_escape(anchor_id)}'"
+    rows = table(config.T_POSTS).search().where(where).limit(2000).to_list()
+    return sorted(rows, key=lambda r: r.get("created_at") or "")
+
+
+# --- reading a page ----------------------------------------------------------
+
+def page_text(tenant_id: str, doc_id: str, page: int) -> dict:
+    """Reassemble one page for presentation, from the chunks already indexed.
+
+    The reader renders what retrieval can see, deliberately. If a page shows
+    text here, a citation to it is answerable; if it is blank here, the class
+    finds that out by looking rather than by getting a hollow answer.
+    """
+    tenant_id = _require(tenant_id)
+    rows = table(config.T_CHUNKS).search().where(
+        f"tenant_id = '{_escape(tenant_id)}' AND doc_id = '{_escape(doc_id)}' "
+        f"AND page = {int(page)}"
+    ).limit(200).to_list()
+    rows.sort(key=lambda r: int(r.get("ordinal") or 0))
+    pages = [int(r.get("page") or 1) for r in table(config.T_CHUNKS).search().where(
+        f"tenant_id = '{_escape(tenant_id)}' AND doc_id = '{_escape(doc_id)}'"
+    ).limit(5000).to_list()]
+    return {
+        "doc_id": doc_id,
+        "page": int(page),
+        "pages": max(pages) if pages else 1,
+        "filename": rows[0]["filename"] if rows else "",
+        "text": "\n\n".join(r["text"] for r in rows),
+    }
+
+
 # --- catalog -----------------------------------------------------------------
 
 _CATALOG_ROWS = [
@@ -339,6 +401,11 @@ _CATALOG_ROWS = [
          role="ingest progress and resumability",
          answers="where did this ingest get to; why did it fail",
          gotchas="node holds the last graph node entered, not the next one"),
+    dict(entity=config.T_POSTS, layer="core", status="live",
+         implemented_by="accelerator-rag/app/store.py", grain="one row per thing a student said",
+         role="what the class wrote about a reading or an assignment",
+         answers="what did this class make of this passage; who contributed",
+         gotchas="append only, and keyed on classroom_id which is the channel, not the session"),
 ]
 
 
@@ -346,7 +413,7 @@ def refresh_catalog() -> None:
     """Rebuild the tenant catalog so catalog-first navigation works here too."""
     counts = {}
     conn = db()
-    for name in (config.T_DOCUMENTS, config.T_CHUNKS, config.T_JOBS):
+    for name in (config.T_DOCUMENTS, config.T_CHUNKS, config.T_JOBS, config.T_POSTS):
         counts[name] = table(name).count_rows() if name in conn.table_names() else 0
     t = table(config.T_CATALOG)
     t.delete("entity IS NOT NULL")

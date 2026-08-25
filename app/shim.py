@@ -18,6 +18,11 @@ application is untouched and its own deployment keeps working unchanged.
 
   3. **Frame headers.** Any X-Frame-Options in the chain blanks the iframe with
      no console error.
+
+It also injects one thing that is ours rather than a repair: a way into the
+classroom. The upstream app has no idea the classroom exists and should not
+have to; a single anchor is the whole integration surface between the app we
+proxy and the room we run.
 """
 from __future__ import annotations
 
@@ -39,6 +44,30 @@ VENDORED: dict[str, str] = {
 _FONT_TAG = re.compile(
     r'<link[^>]+(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^>]*>', re.I)
 
+# The only markup this module adds rather than repairs. Kept to one element so
+# the proxied app stays recognisably itself.
+_ENTER_ROOM = """<a href="/acc/classroom" id="acc-enter-room">Enter classroom</a>
+<script>
+// Carry Discord's launch query string across the navigation. The Embedded App
+// SDK reads frame_id and instance_id out of location.search, so a plain link
+// to another path leaves the next page unable to talk to Discord at all, and
+// it fails by hanging rather than by erroring.
+(() => {
+  const a = document.getElementById('acc-enter-room');
+  if (a && location.search) a.href = '/acc/classroom' + location.search;
+})();
+</script>
+<style>
+#acc-enter-room {
+  position: fixed; right: 18px; bottom: 18px; z-index: 2147483000;
+  background: #5865f2; color: #fff; text-decoration: none;
+  font: 600 13px/1 ui-sans-serif, system-ui, sans-serif;
+  padding: 11px 16px; border-radius: 999px;
+  box-shadow: 0 4px 14px #0006;
+}
+#acc-enter-room:hover { filter: brightness(1.08); }
+</style>"""
+
 _HOP_BY_HOP = {
     "content-encoding", "content-length", "transfer-encoding", "connection",
     "keep-alive", "upgrade",
@@ -50,6 +79,7 @@ def _rewrite_html(body: bytes) -> bytes:
     for remote, local in VENDORED.items():
         text = text.replace(remote, local)
     text = _FONT_TAG.sub("", text)
+    text = text.replace("</body>", _ENTER_ROOM + "</body>", 1)
     return text.encode("utf-8")
 
 

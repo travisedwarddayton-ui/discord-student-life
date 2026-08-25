@@ -9,13 +9,15 @@ tenant, so a crafted request cannot read another student's material.
 from __future__ import annotations
 
 import pathlib
+import subprocess
 
 import httpx
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException, Request,
+                     Response, UploadFile)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import answer, config, extract, graph, shim, store
+from . import answer, config, extract, graph, identity, realtime, shim, store
 
 STATIC = pathlib.Path(__file__).parent / "static"
 
@@ -54,19 +56,30 @@ async def allow_discord_frame(request, call_next):
     return response
 
 
+async def member(authorization: str = Header(default="")):
+    """Resolve the caller against Discord. Fails closed."""
+    try:
+        return await identity.resolve(authorization)
+    except identity.NotAuthenticated as exc:
+        raise HTTPException(401, str(exc)) from exc
+
+
 async def tenant(authorization: str = Header(default="")) -> str:
-    """Resolve the caller to a Discord user id. Fails closed."""
-    token = authorization.removeprefix("Bearer ").strip()
-    if not token:
-        raise HTTPException(401, "missing bearer token")
-    async with httpx.AsyncClient(timeout=15) as client:
-        r = await client.get(
-            "https://discord.com/api/v10/users/@me",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-    if r.status_code != 200:
-        raise HTTPException(401, "discord rejected the token")
-    return f"discord:{r.json()['id']}"
+    """The caller's personal scope, for everything outside a classroom."""
+    return identity.tenant_id((await member(authorization)).id)
+
+
+def scope_of(classroom_id: str, personal: str) -> str:
+    """Material belongs either to one student or to one class.
+
+    A classroom is a channel, so the same class next week is the same scope and
+    last week's readings are still there. Membership is not checked here: a
+    student who can reach the Activity is already in the channel Discord put
+    them in, and re-deriving that would be a second, weaker, answer to a
+    question Discord has already answered.
+    """
+    cid = (classroom_id or "").strip()
+    return f"{config.CLASSROOM_PREFIX}:{cid}" if cid else personal
 
 
 @app.get("/acc/health")
@@ -110,7 +123,8 @@ async def token(payload: dict):
 
 
 @app.post("/acc/api/upload")
-async def upload(file: UploadFile = File(...), tenant_id: str = Depends(tenant)):
+async def upload(file: UploadFile = File(...), classroom_id: str = Form(default=""),
+                 tenant_id: str = Depends(tenant)):
     data = await file.read()
     if not data:
         raise HTTPException(400, "empty file")
@@ -120,16 +134,17 @@ async def upload(file: UploadFile = File(...), tenant_id: str = Depends(tenant))
         mime = extract.resolve(file.content_type, file.filename or "")
     except extract.UnsupportedType as exc:
         raise HTTPException(415, str(exc))
-    return await graph.ingest(tenant_id, file.filename or "untitled", mime, data)
+    return await graph.ingest(scope_of(classroom_id, tenant_id),
+                              file.filename or "untitled", mime, data)
 
 
 @app.get("/acc/api/documents")
-async def documents(tenant_id: str = Depends(tenant)):
+async def documents(classroom_id: str = "", tenant_id: str = Depends(tenant)):
     return {"documents": [{
         "doc_id": d["doc_id"], "filename": d["filename"], "status": d["status"],
         "pages": d["pages"], "chunks": d["chunk_count"],
         "verify_score": d["verify_score"], "detail": d["detail"],
-    } for d in store.list_documents(tenant_id)]}
+    } for d in store.list_documents(scope_of(classroom_id, tenant_id))]}
 
 
 @app.delete("/acc/api/documents/{doc_id}")
@@ -144,7 +159,21 @@ async def ask(payload: dict, tenant_id: str = Depends(tenant)):
     question = (payload.get("question") or "").strip()
     if not question:
         raise HTTPException(400, "question is required")
-    return await answer.ask(tenant_id, question, payload.get("doc_ids"))
+    scope = scope_of(payload.get("classroom_id") or "", tenant_id)
+    return await answer.ask(scope, question, payload.get("doc_ids"))
+
+
+@app.get("/acc/api/page")
+async def page(doc_id: str, page: int = 1, classroom_id: str = "",
+               tenant_id: str = Depends(tenant)):
+    """One page of material, for the stage. Serves what retrieval can see."""
+    return store.page_text(scope_of(classroom_id, tenant_id), doc_id, max(1, page))
+
+
+@app.get("/acc/api/posts")
+async def posts(classroom_id: str, anchor_kind: str = "", anchor_id: str = "",
+                _: str = Depends(tenant)):
+    return {"posts": store.list_posts(classroom_id, anchor_kind, anchor_id)}
 
 
 @app.get("/acc/api/jobs/{job_id}")
@@ -155,12 +184,55 @@ async def job(job_id: str):
     return row
 
 
+if config.ACTIVITY_ROOT == "classroom":
+    @app.get("/")
+    async def activity_root():
+        """The room is the Activity. Registered before the proxy mount, which
+        is a catch-all and would otherwise take this path."""
+        return FileResponse(STATIC / "classroom.html")
+
+
+@app.get("/acc/classroom")
+async def classroom_page():
+    """The room: faces, a stage, and the class working on the same thing."""
+    return FileResponse(STATIC / "classroom.html")
+
+
+@app.get("/acc/api/qr/{token}")
+async def qr(token: str, request: Request):
+    """A QR for a capture link we issued. Deliberately not a general QR
+    service: it will only encode a token that exists, so the endpoint cannot be
+    used to put an arbitrary URL behind our origin."""
+    entry = realtime.pair_entry(token)
+    if entry is None:
+        raise HTTPException(404, "unknown or expired capture link")
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    scheme = "http" if host.startswith(("localhost", "127.0.0.1")) else "https"
+    png = subprocess.run(
+        ["qrencode", "-t", "PNG", "-m", "1", "-s", "6", "-o", "-",
+         f"{scheme}://{host}/acc/capture/{token}"],
+        stdout=subprocess.PIPE, timeout=10,
+    ).stdout
+    return Response(content=png, media_type="image/png")
+
+
+@app.get("/acc/capture/{token}")
+async def capture_page(token: str):
+    """The companion camera, served to a normal browser rather than the iframe,
+    because the iframe is not granted camera by Permissions Policy."""
+    return FileResponse(STATIC / "capture.html")
+
+
 @app.get("/acc/overlay")
 async def overlay():
     """The upload-and-ask panel, now a companion to the real UI rather than the
     whole Activity."""
     return FileResponse(STATIC / "index.html")
 
+
+# The live wire. Mounted before the catch-all proxy, which would otherwise
+# swallow these paths.
+app.include_router(realtime.router)
 
 # /static belongs to the upstream app; ours is namespaced to avoid the clash.
 app.mount("/acc-static", StaticFiles(directory=str(STATIC)), name="acc_static")

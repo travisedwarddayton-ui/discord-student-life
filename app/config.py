@@ -23,6 +23,8 @@ T_CATALOG = "acc_catalog"
 T_COURSES = "acc_courses"
 T_ASSIGNMENTS = "acc_assignments"
 T_LINKS = "acc_reading_links"
+# What the class said about the work. Durable, unlike anything in classroom.py.
+T_POSTS = "acc_posts"
 
 # Confidence below which a reading is left unfiled rather than guessed into an
 # assignment. Filing a reading under the wrong week is worse than not filing it.
@@ -85,6 +87,24 @@ PORT = int(os.environ.get("ACC_PORT", "8151"))
 # Activity serves the real Course -> Assignment -> Reading screens instead of a
 # second implementation. Blank disables the mount.
 UPSTREAM_APP = os.environ.get("ACC_UPSTREAM_APP", "http://localhost:8091")
+
+# --- classroom ---------------------------------------------------------------
+# A class is a channel. The Discord instance_id changes on every launch, so it
+# identifies a session and can never identify the class itself.
+CLASSROOM_PREFIX = "classroom"
+# What the Activity opens into. The Embedded App SDK reads frame_id and
+# instance_id out of the launch URL's query string, and a document navigation
+# inside the iframe drops them, after which the SDK never completes its
+# handshake and the page hangs with no error. So whichever surface needs the
+# SDK has to BE the launch URL rather than a link away from it.
+#   app       the proxied course UI, with a link into the room
+#   classroom the room itself
+ACTIVITY_ROOT = os.environ.get("ACC_ACTIVITY_ROOT", "app")
+# A companion capture link is worth exactly one camera, for a short window.
+PAIR_TTL_SECONDS = int(os.environ.get("ACC_PAIR_TTL", "300"))
+# Frames are relayed, never stored. The cap is what stops a client from using
+# the room as a file transfer.
+MAX_FRAME_BYTES = int(os.environ.get("ACC_MAX_FRAME_BYTES", str(400 * 1024)))
 
 # --- discord -----------------------------------------------------------------
 DISCORD_CLIENT_ID = os.environ.get("DISCORD_CLIENT_ID", "")

@@ -10,9 +10,15 @@ export default defineConfig({
     emptyOutDir: false,
     target: 'esnext',
     lib: {
-      entry: resolve(import.meta.dirname, 'src/main.js'),
+      // Two entries, one build. The overlay is the personal upload-and-ask
+      // panel; the classroom is the shared room. They share the SDK, so vite
+      // hoists it into a chunk both import rather than shipping it twice.
+      entry: {
+        bundle: resolve(import.meta.dirname, 'src/main.js'),
+        classroom: resolve(import.meta.dirname, 'src/classroom.js'),
+      },
       formats: ['es'],
-      fileName: () => 'bundle.js',
+      fileName: (_format, name) => `${name}.js`,
     },
   },
 })

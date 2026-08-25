@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Classroom</title>
+  <link rel="stylesheet" href="/acc-static/classroom.css">
+</head>
+<body class="booting">
+  <div id="boot">Joining the room…</div>
+
+  <div id="room">
+    <header>
+      <h1>Classroom</h1>
+      <span id="count" class="dim"></span>
+      <span id="status" class="dim right"></span>
+    </header>
+
+    <!-- Faces. Discord carries the voices; these are the people in the room. -->
+    <section id="faces" aria-label="People in the room"></section>
+
+    <aside id="shelfPane">
+      <h2>Material</h2>
+      <div id="drop">
+        <strong>Drop a reading</strong>
+        <span>pdf, docx, html, txt, or a photo of a page</span>
+      </div>
+      <input id="file" type="file" hidden
+             accept=".pdf,.docx,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.heic,.heif,.tif,.tiff">
+      <ul id="shelf"></ul>
+    </aside>
+
+    <main id="stagePane">
+      <div id="stageBar">
+        <span id="stageTitle">No material</span>
+        <span class="spacer"></span>
+        <button id="prev" title="Previous page">‹</button>
+        <span id="pageNo" class="dim"></span>
+        <button id="next" title="Next page">›</button>
+      </div>
+      <div id="stage"></div>
+    </main>
+
+    <aside id="talkPane">
+      <h2>Discussion</h2>
+      <ul id="posts"></ul>
+      <textarea id="say" rows="2" placeholder="Say something about this page. Enter to send."></textarea>
+    </aside>
+
+    <footer id="bar">
+      <button id="camBtn" class="primary">Turn on camera</button>
+      <button id="handBtn">✋ Raise hand</button>
+      <span class="spacer"></span>
+      <button id="modeBtn" hidden>Following presenter</button>
+      <span class="dim audio-note">Voice is in the Discord channel</span>
+    </footer>
+  </div>
+
+  <!-- The camera is opened on a normal origin, because the Activity iframe is
+       not granted camera by Permissions Policy. -->
+  <div id="camPanel" hidden>
+    <div class="sheet">
+      <h2>Turn on your camera</h2>
+      <p class="dim">The Activity frame cannot open a camera. This link can: open
+        it on this computer, or photograph the code with your phone to use the
+        phone's camera instead.</p>
+      <img id="camQr" alt="Capture link as a QR code" width="180" height="180">
+      <code id="camUrl"></code>
+      <div class="row">
+        <button id="camOpen" class="primary">Open on this computer</button>
+        <button id="camClose">Close</button>
+      </div>
+      <p class="dim small">The link works once and expires in five minutes.</p>
+    </div>
+  </div>
+
+  <script type="module" src="/acc-static/classroom.js"></script>
+</body>
+</html>
