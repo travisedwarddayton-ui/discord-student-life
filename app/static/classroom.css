@@ -204,13 +204,13 @@ button.primary { background: var(--accent); border-color: var(--accent); }
 .graphwrap svg { width: 100%; height: 100%; min-height: 0; }
 .graphnote { margin: 0; text-align: center; font-size: .75rem; }
 .edge { stroke: var(--line); stroke-width: 1.1; }
-.node circle { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
-.node text {
+.graphwrap .node circle { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
+.graphwrap .node text {
   fill: var(--text); font-size: 11px; text-anchor: middle;
   paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round;
 }
 /* Kind is a hue, not a legend to memorise: it just stops one blob of blue. */
-.node.k-person circle  { fill: #e0913b; }
+.graphwrap .node.k-person circle  { fill: #e0913b; }
 .node.k-place  circle  { fill: #3ba55d; }
 .node.k-work   circle  { fill: #b45ee0; }
 .node.k-org    circle  { fill: #4aa3d8; }
@@ -279,3 +279,166 @@ mark.sel {
 .verdict { font-size: .84rem; display: grid; gap: .35rem; }
 .verdict .why { color: var(--dim); }
 .verdict cite { color: var(--accent); font-style: normal; font-size: .76rem; cursor: pointer; }
+
+/* ===========================================================================
+   Adventure
+   ---------------------------------------------------------------------------
+   Modelled on Langly's map and scene. The room's chrome is Discord dark; this
+   surface is deliberately warm and light, because stepping into it should feel
+   like going somewhere rather than opening another tab. Everything here is
+   round, soft and chunky: nothing about drilling for an exam needs to look
+   like a form.
+   =========================================================================== */
+
+.adv {
+  --ink: #2f2358; --ink-soft: #6b6191; --cream: #fdfbf7; --line-soft: #e6def5;
+  --violet: #5b3fa8; --violet-lift: #7a5bd0; --gold: #f0b429; --grass: #4caf68;
+  position: absolute; inset: 0; overflow: hidden;
+  background: linear-gradient(180deg, #efe9fb 0%, #f7f2ff 60%, #efe4fb 100%);
+  color: var(--ink);
+  font-family: ui-rounded, "Segoe UI", system-ui, sans-serif;
+}
+/* The illustrated room sits behind everything, washed out so the path reads. */
+.adv .scenery {
+  position: absolute; inset: 0; background-size: cover; background-position: center;
+  filter: saturate(.35) brightness(1.18) blur(1px); opacity: .5;
+}
+.adv .display {
+  font-weight: 800; letter-spacing: .04em; text-transform: uppercase;
+}
+
+/* --- the path ------------------------------------------------------------- */
+
+.map { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; }
+.map svg { display: block; width: 100%; }
+.trail { fill: none; stroke: #fff; stroke-width: 15; stroke-linecap: round;
+         filter: drop-shadow(0 3px 5px #5b3fa826); }
+.node { cursor: pointer; }
+.node .disc { fill: #cfc7e4; stroke: #fff; stroke-width: 4; transition: transform .12s; }
+.node .num { fill: #fff; font-weight: 800; text-anchor: middle; font-size: 19px; }
+.node.done .disc { fill: #b9aede; }
+.node.here .disc { fill: var(--grass); stroke: var(--gold); stroke-width: 5; }
+.node.here { filter: drop-shadow(0 0 10px #f0b42977); }
+.node.locked { cursor: not-allowed; }
+.node.locked .disc { fill: #d8d2e6; }
+.node:hover:not(.locked) .disc { transform: scale(1.06); transform-origin: center; }
+.adv .node text { stroke: none; paint-order: normal; }
+.node .tip { font-size: 12px; fill: var(--ink); text-anchor: middle; font-weight: 600; }
+/* A pill behind the label, because a name sitting directly on the white path
+   is unreadable exactly where the path is most useful. */
+.node .tipbg { fill: #fffffff2; stroke: #e3daf6; }
+.node.locked .tip { fill: var(--ink-soft); }
+
+/* The episode name on a torn paper banner, as a title card rather than a
+   heading, because a heading is a document and this is a place. */
+.banner {
+  position: relative; margin: 1.1rem auto .3rem; max-width: 26rem; text-align: center;
+  background: var(--cream); border-radius: 4px; padding: .9rem 1.4rem;
+  box-shadow: 0 6px 18px #5b3fa81f;
+  clip-path: polygon(0 8%, 4% 0, 96% 3%, 100% 10%, 99% 92%, 95% 100%, 5% 97%, 0 90%);
+}
+.banner .ep { font-size: .68rem; color: var(--ink-soft); letter-spacing: .1em; }
+.banner .nm { font-size: 1.05rem; margin-top: .2rem; }
+
+/* --- season strip --------------------------------------------------------- */
+
+.seasonbar {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+  background: linear-gradient(180deg, #cbb6f2, #b79ceb);
+  padding: .5rem 1rem .7rem; text-align: center; color: #fff;
+}
+.seasonbar .season { font-size: .72rem; opacity: .9; display: flex;
+  align-items: center; justify-content: center; gap: .8rem; }
+.seasonbar .episode { font-size: .95rem; margin: .1rem 0 .35rem; }
+.pips { display: flex; gap: 4px; justify-content: center; }
+.pips i { height: 5px; width: 22px; border-radius: 3px; background: #ffffff59; }
+.pips i.on { background: #fff; }
+.seasonbar button {
+  background: #ffffff2e; border: 0; color: #fff; border-radius: 999px;
+  width: 26px; height: 26px; font-size: .9rem; cursor: pointer;
+}
+.seasonbar button:disabled { opacity: .35; cursor: default; }
+
+/* --- a scene -------------------------------------------------------------- */
+
+.scene { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 20rem; }
+.play { position: relative; display: grid; align-content: start; gap: 1rem;
+        padding: 1.2rem; overflow-y: auto; }
+.steps { display: flex; gap: 4px; }
+.steps i { height: 5px; flex: 1; border-radius: 3px; background: #d9cff0; }
+.steps i.on { background: var(--violet-lift); }
+
+.prompt-card {
+  background: var(--cream); border-radius: 16px; padding: 1rem 1.2rem;
+  box-shadow: 0 8px 22px #5b3fa81a; max-width: 34rem; margin: 0 auto; width: 100%;
+}
+.prompt-card .task { font-size: .74rem; color: var(--ink-soft); letter-spacing: .08em; }
+.prompt-card .ask { font-size: 1.02rem; line-height: 1.5; margin: .4rem 0 0; }
+
+/* Slots you fill, and the bank you fill them from. Building the answer rather
+   than picking it is the whole difference between a game and a test. */
+.slots, .bank { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: center;
+                max-width: 34rem; margin: 0 auto; width: 100%; }
+.slots { min-height: 3rem; }
+.slot {
+  min-width: 5.5rem; height: 2.7rem; border-radius: 11px;
+  border: 2px dashed #c9bde8; background: #ffffff8c;
+  display: grid; place-items: center; padding: 0 .7rem;
+  font-weight: 700; color: var(--ink); cursor: pointer;
+}
+.slot.filled { border-style: solid; border-color: var(--violet-lift); background: #fff; }
+.tile {
+  min-width: 5.5rem; height: 2.7rem; border-radius: 11px; padding: 0 .8rem;
+  border: 0; border-bottom: 3px solid #b9a6e4; background: #fff;
+  font: inherit; font-weight: 700; color: var(--ink); cursor: pointer;
+  box-shadow: 0 3px 10px #5b3fa814;
+}
+.tile:hover:not(:disabled) { transform: translateY(-1px); }
+.tile.used { opacity: .28; pointer-events: none; }
+
+.check {
+  justify-self: center; margin-top: .3rem;
+  background: var(--cream); color: var(--ink); border: 3px solid var(--gold);
+  border-radius: 14px; padding: .55rem 2.4rem; font-weight: 800; letter-spacing: .1em;
+  box-shadow: 0 5px 0 #d69c1e; cursor: pointer;
+}
+.check:disabled { opacity: .45; box-shadow: none; cursor: default; }
+.check.right { border-color: var(--grass); box-shadow: 0 5px 0 #3d8a52; }
+.check.wrong { border-color: #e2686c; box-shadow: 0 5px 0 #b84a4e; }
+
+/* --- the teaching panel, always open -------------------------------------- */
+/* Langly keeps this open the whole time rather than revealing it after a
+   mistake. You are not being tested on recall, you are being asked to use
+   something that is in front of you. */
+
+.teach { background: #f3ecff; border-left: 1px solid var(--line-soft);
+         padding: 1.1rem; overflow-y: auto; display: grid; gap: .8rem;
+         align-content: start; }
+.teach h3 { margin: 0; font-size: .9rem; color: var(--violet); }
+.teach .card { background: #fff; border-radius: 14px; padding: .8rem;
+               box-shadow: 0 4px 14px #5b3fa814; display: grid; gap: .45rem; }
+.teach .term { font-size: 1.05rem; font-weight: 800; }
+.teach .where { font-size: .7rem; color: var(--ink-soft); }
+.teach .quote { font-size: .8rem; line-height: 1.5; color: #3f3568; }
+.teach .quote mark { background: #ffe6a1; border-radius: 3px; padding: 0 .1em; }
+.teach .obj { font-size: .74rem; color: var(--ink-soft); }
+.teach .verdictline { font-weight: 700; font-size: .9rem; }
+.teach .verdictline.right { color: var(--grass); }
+.teach .verdictline.wrong { color: #c9484c; }
+.stars { font-size: 1.2rem; letter-spacing: .1em; color: var(--gold); }
+
+.adv .nextbtn {
+  background: var(--violet); color: #fff; border: 0; border-radius: 12px;
+  padding: .55rem 1.1rem; font-weight: 700; cursor: pointer;
+  box-shadow: 0 4px 0 #422e7d;
+}
+.adv .exit {
+  position: absolute; top: .8rem; left: .9rem; z-index: 4;
+  width: 34px; height: 34px; border-radius: 50%; border: 3px solid var(--gold);
+  background: var(--violet); color: #fff; font-weight: 800; cursor: pointer;
+}
+
+@media (max-width: 900px) {
+  .scene { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  .teach { border-left: 0; border-top: 1px solid var(--line-soft); max-height: 42%; }
+}

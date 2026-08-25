@@ -227,7 +227,14 @@ async def _handle(room: Classroom, member: Member, msg: dict, ws: WebSocket) -> 
             return
         # Marked on the server. A client that decides whether it was right is a
         # client that can decide it was always right.
-        correct = chosen.strip() == (quest["answer"] or "").strip()
+        #
+        # Compared on words rather than characters, because the answer is now
+        # assembled from tiles: spacing and a trailing full stop are artefacts
+        # of how the guide wrote it, not part of what the student knew.
+        def _words(text: str) -> list[str]:
+            return (text or "").strip().rstrip(".,").casefold().split()
+
+        correct = _words(chosen) == _words(quest["answer"])
         row = {
             "run_id": uuid.uuid4().hex, "quest_id": quest_id, "scope": scope_for(room),
             "member_id": member.id, "chosen": chosen[:400], "correct": correct,

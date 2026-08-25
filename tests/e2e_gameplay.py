@@ -110,7 +110,11 @@ def main() -> int:
     check("a question never ships its answer key",
           "answer" not in first and "why" not in first and "distractors" not in first,
           sorted(first))
-    check("it offers more than one option", len(first["options"]) >= 3, first["options"])
+    check("it says how many tiles to build, without saying which",
+          first["slots"] >= 1 and len(first["bank"]) > first["slots"],
+          {"slots": first.get("slots"), "bank": first.get("bank")})
+    check("the bank cannot be solved by taking the first N tiles",
+          len(set(first["bank"])) == len(first["bank"]), first["bank"])
     check("it says which objective it belongs to",
           bool(first["objective"]) and bool(first["domain"]))
 

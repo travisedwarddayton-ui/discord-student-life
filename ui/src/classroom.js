@@ -1,5 +1,6 @@
 import { DiscordSDK } from '@discord/embedded-app-sdk'
 import { drawGraph } from './graphview.js'
+import * as adv from './adventure.js'
 
 // Inside the iframe every request carries the /.proxy prefix, which Discord
 // strips before it reaches the service. Outside Discord it must be absent, so
@@ -15,7 +16,9 @@ const state = {
   leader: '', mode: 'follow', stage: { kind: 'idle' }, roster: [],
   seq: 0, ws: null, localPage: null, sessionDocs: new Set(),
   loadedDoc: null, doc: null, pagesWithText: [], shownPageCache: 0, session: '',
-  board: null, queue: [], current: null, asked: 0, streak: 0, lastChosen: '', sessionDocs: new Set(),
+  board: null, queue: [], current: null, asked: 0, streak: 0, lastChosen: '',
+  episodes: [], episode: 0, stops: [], done: new Set(), tiles: null,
+  picked: [], sceneStep: 0, sceneTotal: 0, sessionDocs: new Set(),
 }
 
 const isLeader = () => state.me && state.me === state.leader
@@ -321,131 +324,130 @@ document.addEventListener('visibilitychange', () => {
 })
 window.addEventListener('pagehide', flushAttention)
 
-// --- the pathway ---------------------------------------------------------
-// A board sized by the exam's own weightings, and levels made of questions
-// that have to point at the material to exist. Three stars rather than pass or
-// fail, because the interesting question is not whether you got it but whether
-// you got it first time and quickly.
+// --- the adventure --------------------------------------------------------
+// A map you move through and scenes you play, rather than a progress bar with
+// questions attached. The shape is Langly's; the content is whatever exam
+// guide the room uploaded.
 
 const FIRST_TRY_SECONDS = 25
 
 async function loadBoard() {
-  $('stageTitle').textContent = 'Certification pathway'
+  $('stageTitle').textContent = 'Adventure'
   $('pageNo').textContent = ''
   const b = await getJSON(`/acc/api/board?classroom_id=${encodeURIComponent(state.classroomId)}`)
   state.board = b
   if (!b.domains.length) {
-    $('stage').innerHTML = `<div class="empty"><p>No pathway yet.</p>
-      <p class="dim">Drop an exam guide on the shelf and the board builds from it.</p></div>`
+    $('stage').innerHTML = `<div class="empty"><p>No adventure yet.</p>
+      <p class="dim">Drop an exam guide on the shelf and the map builds itself from it.</p></div>`
     return
   }
-  const warn = []
-  if (b.version_mismatch?.length) {
-    warn.push(`The board is ${(b.exam || []).join(', ') || 'one exam'} but ` +
-      `${b.version_mismatch.map(esc).join(', ')} ${b.version_mismatch.length > 1
-        ? 'describe' : 'describes'} a different one. Answers may be out of date.`)
-  }
-  if (b.unweighted_domains?.length) {
-    warn.push(`${b.unweighted_domains.length} domain(s) carry no weighting in the guide, ` +
-      `so their share of the exam is unknown.`)
-  }
+  state.episodes = adv.seasons(b)
+  state.episode = Math.min(state.episode || 0, state.episodes.length - 1)
+  drawEpisode()
+}
 
-  $('stage').innerHTML = `<div class="board">
-    <p class="lede">${b.cleared} of ${b.quests} questions cleared across
-      ${b.domains.length} domains. The pale bar is what the exam says the domain
-      is worth; the solid bar is how far you have got.</p>
-    ${warn.map((w) => `<p class="warn">${w}</p>`).join('')}
-    ${b.domains.map(domainRow).join('')}
-  </div>`
-  $('stage').querySelectorAll('.dom').forEach((el) => {
-    el.onclick = () => startQuests(el.dataset.domain)
+async function drawEpisode() {
+  const ep = state.episodes[state.episode]
+  const r = await getJSON(`/acc/api/stops?classroom_id=${
+    encodeURIComponent(state.classroomId)}&domain=${encodeURIComponent(ep.name)}`)
+  state.stops = r.stops
+  state.done = new Set(r.cleared)
+  const warn = (state.board.version_mismatch || []).length
+    ? `<p class="warn">${esc(state.board.version_mismatch.join(', '))} describes a
+        different exam version to this map.</p>` : ''
+  $('stage').innerHTML = `<div class="adv">
+      <div class="scenery" style="background-image:url('${api('/acc/api/scenery/' +
+        encodeURIComponent(ep.name))}')"></div>
+      ${warn}
+      ${adv.drawMap(ep, state.stops, state.done)}
+      ${adv.seasonBar(state.episodes, state.episode)}
+    </div>`
+  // Land on the stop you are on. Scrolling to the top of a path is how you
+  // show someone everything they have not unlocked.
+  const map = $('stage').querySelector('.map')
+  if (map) map.scrollTop = Number(map.dataset.focus || 0)
+  $('stage').querySelectorAll('.node').forEach((n) => {
+    n.onclick = () => {
+      if (n.dataset.locked === '1') return setStatus('finish the one you are on first')
+      startStop(n.dataset.objective)
+    }
   })
+  const prev = $('epPrev'), next = $('epNext')
+  if (prev) prev.onclick = () => { state.episode--; drawEpisode() }
+  if (next) next.onclick = () => { state.episode++; drawEpisode() }
 }
 
-function domainRow(d) {
-  return `<div class="dom" data-domain="${esc(d.domain)}" role="button" tabindex="0">
-    <div class="row"><span class="nm">${esc(d.domain)}</span>
-      <span class="wt">${d.weight ? d.weight + '% of the exam' : 'unweighted'}</span></div>
-    <div class="bar">
-      <span class="weight" style="width:${Math.min(100, d.weight)}%"></span>
-      <span class="done" style="width:${d.progress}%"></span>
-    </div>
-    <div class="meta">
-      <span>${d.cleared}/${d.quests} cleared</span>
-      <span>${d.objectives} objectives</span>
-      <span>${d.attention_share}% of the room's reading</span>
-    </div>
-  </div>`
-}
-
-async function startQuests(domain) {
+async function startStop(objectiveId) {
   const r = await getJSON(`/acc/api/quests?classroom_id=${
-    encodeURIComponent(state.classroomId)}&domain=${encodeURIComponent(domain || '')}&limit=20`)
+    encodeURIComponent(state.classroomId)}&objective=${encodeURIComponent(objectiveId)}&limit=12`)
   state.queue = r.quests
-  state.streak = 0
-  if (!state.queue.length) {
-    $('stage').innerHTML = `<div class="empty"><p>Nothing left here.</p>
-      <p class="dim">Every question in ${esc(domain)} is cleared.</p></div>`
-    return
-  }
-  nextQuest()
+  state.sceneTotal = state.queue.length
+  state.sceneStep = -1
+  if (!state.queue.length) { setStatus('nothing left at that stop'); return drawEpisode() }
+  nextScene()
 }
 
-function nextQuest() {
+function nextScene() {
   const q = state.queue.shift()
   if (!q) return loadBoard()
   state.current = q
+  state.sceneStep += 1
+  state.tiles = adv.tilesFor(q)
+  state.picked = new Array(state.tiles.slots).fill('')
   state.asked = performance.now()
-  $('stage').innerHTML = `<div class="quest">
-    <div class="where">${esc(q.domain)} · ${q.weight}% · ${esc(q.objective)}</div>
-    <p class="ask">${esc(q.prompt)}</p>
-    <div class="opts">${q.options.map((o) =>
-      `<button class="opt" data-opt="${esc(o)}">${esc(o)}</button>`).join('')}</div>
-    <div id="verdict"></div>
-  </div>`
-  $('stage').querySelectorAll('.opt').forEach((b) => {
-    b.onclick = () => answer(b.dataset.opt)
+  paintScene()
+}
+
+function paintScene() {
+  $('stage').innerHTML = `<div class="adv">
+      <div class="scenery" style="background-image:url('${api('/acc/api/scenery/' +
+        encodeURIComponent(state.current.domain))}')"></div>
+      <button class="exit" id="exitScene">✕</button>
+      ${adv.drawScene(state.current, state.sceneStep, state.sceneTotal,
+                      state.tiles, state.picked)}
+    </div>`
+  $('exitScene').onclick = () => loadBoard()
+  $('stage').querySelectorAll('.tile').forEach((t) => {
+    t.onclick = () => {
+      const at = state.picked.findIndex((p) => !p)
+      if (at === -1) return
+      state.picked[at] = t.dataset.word
+      paintScene()
+    }
   })
+  $('stage').querySelectorAll('.slot').forEach((sl) => {
+    sl.onclick = () => { state.picked[Number(sl.dataset.slot)] = ''; paintScene() }
+  })
+  const check = $('checkBtn')
+  if (check) check.onclick = submitScene
 }
 
-function answer(chosen) {
+function submitScene() {
+  const chosen = state.picked.join(' ')
   state.lastChosen = chosen
-  const seconds = (performance.now() - state.asked) / 1000
-  $('stage').querySelectorAll('.opt').forEach((b) => { b.disabled = true })
-  state.pendingSeconds = seconds
-  send({ intent: 'quest_answer', quest_id: state.current.quest_id, chosen, seconds })
+  state.pendingSeconds = (performance.now() - state.asked) / 1000
+  $('checkBtn').disabled = true
+  send({ intent: 'quest_answer', quest_id: state.current.quest_id,
+         chosen, seconds: state.pendingSeconds })
 }
 
-function marked(m) {
+async function marked(m) {
   const seconds = state.pendingSeconds || 0
-  state.streak = m.correct ? state.streak + 1 : 0
-  // Three stars: cleared it, first time, and quickly. The middle one is the
-  // one that makes a wrong answer sting without punishing it.
-  const stars = m.correct
-    ? 1 + (state.streak > 0 ? 1 : 0) + (seconds < FIRST_TRY_SECONDS ? 1 : 0) : 0
-  for (const b of $('stage').querySelectorAll('.opt')) {
-    if (b.dataset.opt === m.answer) b.classList.add('right')
-    else if (b.dataset.opt === state.lastChosen) b.classList.add('wrong')
+  state.streak = m.correct ? (state.streak || 0) + 1 : 0
+  const stars = m.correct ? 1 + 1 + (seconds < FIRST_TRY_SECONDS ? 1 : 0) : 0
+  const check = $('checkBtn')
+  if (check) {
+    check.classList.add(m.correct ? 'right' : 'wrong')
+    check.textContent = m.correct ? 'Correct' : 'Not this time'
   }
-  $('verdict').innerHTML = `<div class="verdict">
-    <strong>${m.correct ? '★'.repeat(stars) + '☆'.repeat(3 - stars) : 'Not this time'}</strong>
-    <span class="why">${esc(m.why || '')}</span>
-    <cite id="showSource">show me where that is said</cite>
-    <button id="nextQuest" class="primary">Next</button></div>`
-  $('nextQuest').onclick = nextQuest
-  // The miss that teaches: not "wrong", but the exact sentence you needed.
-  $('showSource').onclick = () => openSource(m.chunk_id, m.span)
-}
-
-async function openSource(chunkId, span) {
-  const b = state.board
-  send({ intent: 'posts', anchor_kind: 'reading', anchor_id: '' })
-  setStatus('opening the passage that settles it')
-  const d = await getJSON(`/acc/api/source?classroom_id=${
-    encodeURIComponent(state.classroomId)}&chunk_id=${encodeURIComponent(chunkId)}`)
-  if (!d.doc_id) return setStatus('that passage is no longer on the shelf')
-  await openDocument(d.doc_id, d.filename)
-  setTimeout(() => highlight(d.text.slice(span?.[0] || 0, span?.[1] || 120)), 600)
+  if (m.correct) state.done?.add(state.current.objective_id)
+  const source = await getJSON(`/acc/api/source?classroom_id=${
+    encodeURIComponent(state.classroomId)}&chunk_id=${encodeURIComponent(m.chunk_id || '')}`)
+  const teach = $('teach')
+  if (teach) teach.insertAdjacentHTML('beforeend',
+    adv.drawVerdict(state.current, m, stars, source))
+  const next = $('nextScene')
+  if (next) next.onclick = nextScene
 }
 
 const getJSON = async (path) => (await fetch(api(path), {

@@ -285,8 +285,9 @@ async def board(classroom_id: str = "", tenant_id: str = Depends(tenant),
 
 
 @app.get("/acc/api/quests")
-async def quests(classroom_id: str = "", domain: str = "", limit: int = 10,
-                 tenant_id: str = Depends(tenant), member=Depends(member)):
+async def quests(classroom_id: str = "", domain: str = "", objective: str = "",
+                 limit: int = 10, tenant_id: str = Depends(tenant),
+                 member=Depends(member)):
     """Questions to work on next, without their answers.
 
     The answer never leaves the server until the attempt is marked. A quest
@@ -305,14 +306,31 @@ async def quests(classroom_id: str = "", domain: str = "", limit: int = 10,
             continue
         if domain and o["domain"] != domain:
             continue
-        options = _json.loads(q["distractors"] or "[]") + [q["answer"]]
-        # Deterministic shuffle from the quest id: the same question looks the
-        # same to everyone in the room, which matters when they talk about it.
-        options.sort(key=lambda opt: hashlib.sha256(
-            (q["quest_id"] + opt).encode()).hexdigest())
+        if objective and q["objective_id"] != objective:
+            continue
+        # The tiles are built here, not on the client. The client is told how
+        # many slots to draw and which words are available, and cannot tell
+        # which of them are the answer: the bank is the answer's words mixed
+        # with words from the wrong options, shuffled. Sending the answer so
+        # the client could work out the shape would have handed over the
+        # answer key to save a few lines.
+        wrong = _json.loads(q["distractors"] or "[]")
+        want = [w for w in q["answer"].rstrip(".,").split() if w]
+        decoys = []
+        for opt in wrong:
+            for w in opt.rstrip(".,").split():
+                if w and w not in want and w not in decoys:
+                    decoys.append(w)
+        bank = want + decoys[:max(2, len(want))]
+        # Deterministic shuffle from the quest id, so the same scene looks the
+        # same to everyone in the room. People talk about these out loud.
+        bank.sort(key=lambda w: hashlib.sha256(
+            (q["quest_id"] + w).encode()).hexdigest())
         out.append({
             "quest_id": q["quest_id"], "kind": q["kind"], "prompt": q["prompt"],
-            "options": options, "domain": o["domain"], "objective": o["title"],
+            "slots": len(want), "bank": bank,
+            "domain": o["domain"], "objective": o["title"],
+            "objective_id": o["objective_id"],
             "weight": float(o["domain_weight"] or 0),
         })
         if len(out) >= max(1, min(limit, 50)):
@@ -333,6 +351,53 @@ async def build_pathway(payload: dict, tenant_id: str = Depends(tenant)):
     return await pathway.build_for(
         scope, doc_id, str(payload.get("title") or ""),
         (lambda p: room.note_graph({"kind": "pathway", **p})) if room else None)
+
+
+@app.get("/acc/api/stops")
+async def stops(domain: str, classroom_id: str = "", tenant_id: str = Depends(tenant),
+                member=Depends(member)):
+    """The stops on one episode's path, in the guide's own order.
+
+    Order matters more than it looks: it is what makes "locked" mean "later in
+    the exam guide" rather than a judgement we invented.
+    """
+    scope = scope_of(classroom_id, tenant_id)
+    board = store.pathway(scope)
+    quests = {}
+    for q in board["quests"]:
+        quests.setdefault(q["objective_id"], []).append(q)
+
+    cleared_quests = {a["quest_id"] for a in store.quest_attempts(scope, member.id)
+                      if a["correct"]}
+    out, cleared = [], []
+    for o in board["objectives"]:
+        if o["domain"] != domain:
+            continue
+        mine = quests.get(o["objective_id"], [])
+        if not mine:
+            continue                       # a stop with nothing to play is not a stop
+        out.append({"objective_id": o["objective_id"], "title": o["title"],
+                    "quests": len(mine), "ordinal": int(o["ordinal"] or 0)})
+        if all(q["quest_id"] in cleared_quests for q in mine):
+            cleared.append(o["objective_id"])
+    out.sort(key=lambda s: s["ordinal"])
+    return {"stops": out, "cleared": cleared}
+
+
+@app.get("/acc/api/scenery/{name}")
+async def scenery(name: str):
+    """The illustrated backdrop for an episode.
+
+    Generated once per episode name and cached on disk, because a room should
+    look like a place and a place should not be regenerated every time someone
+    opens it. Falls back to a plain gradient when no image exists yet, which
+    is a softer failure than a broken picture.
+    """
+    key = hashlib.sha256(name.encode()).hexdigest()[:16]
+    path = config.STAGING_DIR / "scenery" / f"{key}.png"
+    if path.is_file():
+        return FileResponse(path, media_type="image/png")
+    return Response(status_code=204)
 
 
 @app.get("/acc/api/source")
