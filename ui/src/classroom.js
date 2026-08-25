@@ -14,7 +14,8 @@ const state = {
   token: null, me: null, classroomId: null, courseId: '',
   leader: '', mode: 'follow', stage: { kind: 'idle' }, roster: [],
   seq: 0, ws: null, localPage: null, sessionDocs: new Set(),
-  loadedDoc: null, doc: null, pagesWithText: [], shownPageCache: 0, session: '', sessionDocs: new Set(),
+  loadedDoc: null, doc: null, pagesWithText: [], shownPageCache: 0, session: '',
+  board: null, queue: [], current: null, asked: 0, streak: 0, lastChosen: '', sessionDocs: new Set(),
 }
 
 const isLeader = () => state.me && state.me === state.leader
@@ -97,6 +98,10 @@ function onEvent(m) {
     case 'explained':
       resolveExplain(m)
       break
+    case 'quest_marked':
+      marked(m); break
+    case 'quest_progress':
+      setStatus(`${m.by} ${m.correct ? 'cleared one' : 'missed one'}`); break
     case 'graph_progress':
       setStatus(m.state === 'reading' ? `reading ${m.filename} into the graph`
         : m.state === 'failed' ? `could not read ${m.filename || 'that'}: ${m.detail || ''}`
@@ -167,6 +172,7 @@ async function loadStage() {
   const s = state.stage
   const stage = $('stage')
   if (s.kind === 'graph') return loadGraph()
+  if (s.kind === 'board') return loadBoard()
   if (s.kind === 'idle' || !s.doc_id) {
     stage.innerHTML = `<div class="empty">
       <p>Nothing on the board yet.</p>
@@ -314,6 +320,136 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { flushAttention(); attention.visible.clear() }
 })
 window.addEventListener('pagehide', flushAttention)
+
+// --- the pathway ---------------------------------------------------------
+// A board sized by the exam's own weightings, and levels made of questions
+// that have to point at the material to exist. Three stars rather than pass or
+// fail, because the interesting question is not whether you got it but whether
+// you got it first time and quickly.
+
+const FIRST_TRY_SECONDS = 25
+
+async function loadBoard() {
+  $('stageTitle').textContent = 'Certification pathway'
+  $('pageNo').textContent = ''
+  const b = await getJSON(`/acc/api/board?classroom_id=${encodeURIComponent(state.classroomId)}`)
+  state.board = b
+  if (!b.domains.length) {
+    $('stage').innerHTML = `<div class="empty"><p>No pathway yet.</p>
+      <p class="dim">Drop an exam guide on the shelf and the board builds from it.</p></div>`
+    return
+  }
+  const warn = []
+  if (b.version_mismatch?.length) {
+    warn.push(`The board is ${(b.exam || []).join(', ') || 'one exam'} but ` +
+      `${b.version_mismatch.map(esc).join(', ')} ${b.version_mismatch.length > 1
+        ? 'describe' : 'describes'} a different one. Answers may be out of date.`)
+  }
+  if (b.unweighted_domains?.length) {
+    warn.push(`${b.unweighted_domains.length} domain(s) carry no weighting in the guide, ` +
+      `so their share of the exam is unknown.`)
+  }
+
+  $('stage').innerHTML = `<div class="board">
+    <p class="lede">${b.cleared} of ${b.quests} questions cleared across
+      ${b.domains.length} domains. The pale bar is what the exam says the domain
+      is worth; the solid bar is how far you have got.</p>
+    ${warn.map((w) => `<p class="warn">${w}</p>`).join('')}
+    ${b.domains.map(domainRow).join('')}
+  </div>`
+  $('stage').querySelectorAll('.dom').forEach((el) => {
+    el.onclick = () => startQuests(el.dataset.domain)
+  })
+}
+
+function domainRow(d) {
+  return `<div class="dom" data-domain="${esc(d.domain)}" role="button" tabindex="0">
+    <div class="row"><span class="nm">${esc(d.domain)}</span>
+      <span class="wt">${d.weight ? d.weight + '% of the exam' : 'unweighted'}</span></div>
+    <div class="bar">
+      <span class="weight" style="width:${Math.min(100, d.weight)}%"></span>
+      <span class="done" style="width:${d.progress}%"></span>
+    </div>
+    <div class="meta">
+      <span>${d.cleared}/${d.quests} cleared</span>
+      <span>${d.objectives} objectives</span>
+      <span>${d.attention_share}% of the room's reading</span>
+    </div>
+  </div>`
+}
+
+async function startQuests(domain) {
+  const r = await getJSON(`/acc/api/quests?classroom_id=${
+    encodeURIComponent(state.classroomId)}&domain=${encodeURIComponent(domain || '')}&limit=20`)
+  state.queue = r.quests
+  state.streak = 0
+  if (!state.queue.length) {
+    $('stage').innerHTML = `<div class="empty"><p>Nothing left here.</p>
+      <p class="dim">Every question in ${esc(domain)} is cleared.</p></div>`
+    return
+  }
+  nextQuest()
+}
+
+function nextQuest() {
+  const q = state.queue.shift()
+  if (!q) return loadBoard()
+  state.current = q
+  state.asked = performance.now()
+  $('stage').innerHTML = `<div class="quest">
+    <div class="where">${esc(q.domain)} · ${q.weight}% · ${esc(q.objective)}</div>
+    <p class="ask">${esc(q.prompt)}</p>
+    <div class="opts">${q.options.map((o) =>
+      `<button class="opt" data-opt="${esc(o)}">${esc(o)}</button>`).join('')}</div>
+    <div id="verdict"></div>
+  </div>`
+  $('stage').querySelectorAll('.opt').forEach((b) => {
+    b.onclick = () => answer(b.dataset.opt)
+  })
+}
+
+function answer(chosen) {
+  state.lastChosen = chosen
+  const seconds = (performance.now() - state.asked) / 1000
+  $('stage').querySelectorAll('.opt').forEach((b) => { b.disabled = true })
+  state.pendingSeconds = seconds
+  send({ intent: 'quest_answer', quest_id: state.current.quest_id, chosen, seconds })
+}
+
+function marked(m) {
+  const seconds = state.pendingSeconds || 0
+  state.streak = m.correct ? state.streak + 1 : 0
+  // Three stars: cleared it, first time, and quickly. The middle one is the
+  // one that makes a wrong answer sting without punishing it.
+  const stars = m.correct
+    ? 1 + (state.streak > 0 ? 1 : 0) + (seconds < FIRST_TRY_SECONDS ? 1 : 0) : 0
+  for (const b of $('stage').querySelectorAll('.opt')) {
+    if (b.dataset.opt === m.answer) b.classList.add('right')
+    else if (b.dataset.opt === state.lastChosen) b.classList.add('wrong')
+  }
+  $('verdict').innerHTML = `<div class="verdict">
+    <strong>${m.correct ? '★'.repeat(stars) + '☆'.repeat(3 - stars) : 'Not this time'}</strong>
+    <span class="why">${esc(m.why || '')}</span>
+    <cite id="showSource">show me where that is said</cite>
+    <button id="nextQuest" class="primary">Next</button></div>`
+  $('nextQuest').onclick = nextQuest
+  // The miss that teaches: not "wrong", but the exact sentence you needed.
+  $('showSource').onclick = () => openSource(m.chunk_id, m.span)
+}
+
+async function openSource(chunkId, span) {
+  const b = state.board
+  send({ intent: 'posts', anchor_kind: 'reading', anchor_id: '' })
+  setStatus('opening the passage that settles it')
+  const d = await getJSON(`/acc/api/source?classroom_id=${
+    encodeURIComponent(state.classroomId)}&chunk_id=${encodeURIComponent(chunkId)}`)
+  if (!d.doc_id) return setStatus('that passage is no longer on the shelf')
+  await openDocument(d.doc_id, d.filename)
+  setTimeout(() => highlight(d.text.slice(span?.[0] || 0, span?.[1] || 120)), 600)
+}
+
+const getJSON = async (path) => (await fetch(api(path), {
+  headers: { Authorization: `Bearer ${state.token}` } })).json()
 
 // --- the graph ---------------------------------------------------------------
 
@@ -471,6 +607,7 @@ function renderBar() {
   $('modeBtn').textContent = state.mode === 'follow' ? 'Following presenter' : 'Reading freely'
   $('modeBtn').hidden = !isLeader()
   $('graphBtn').textContent = state.stage.kind === 'graph' ? '← Text' : 'Graph'
+  $('boardBtn').textContent = state.stage.kind === 'board' ? '← Text' : 'Pathway'
   document.body.classList.toggle('is-leader', isLeader())
 }
 
@@ -502,6 +639,13 @@ function wire() {
   $('explainMeBtn').onclick = () => askExplain(true)
 
 
+  $('boardBtn').onclick = () => {
+    const next = state.stage.kind === 'board'
+      ? { ...state.stage, kind: state.stage.doc_id ? 'reading' : 'idle' }
+      : { ...state.stage, kind: 'board' }
+    if (isLeader()) send({ intent: 'stage', ...next })
+    else { state.stage = next; loadStage() }
+  }
   $('graphBtn').onclick = () => {
     // A toggle. Going into the graph with no way back out was the bug.
     const next = state.stage.kind === 'graph'

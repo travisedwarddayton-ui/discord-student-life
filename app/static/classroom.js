@@ -25,6 +25,12 @@ var n = location.hostname.endsWith("discordsays.com"), r = (e) => n ? `/.proxy${
 	pagesWithText: [],
 	shownPageCache: 0,
 	session: "",
+	board: null,
+	queue: [],
+	current: null,
+	asked: 0,
+	streak: 0,
+	lastChosen: "",
 	sessionDocs: /* @__PURE__ */ new Set()
 }, s = () => o.me && o.me === o.leader, c = () => o.mode === "free" && o.localPage ? o.localPage : o.stage.page;
 async function l() {
@@ -51,42 +57,48 @@ function u() {
 		t.send(JSON.stringify({
 			token: o.token,
 			course_id: o.courseId
-		})), B("connected");
+		})), Y("connected");
 	}, t.onclose = () => {
-		B("reconnecting"), setTimeout(u, 2e3);
+		Y("reconnecting"), setTimeout(u, 2e3);
 	}, t.onmessage = (e) => f(JSON.parse(e.data));
 }
 var d = (e) => o.ws?.readyState === 1 && o.ws.send(JSON.stringify(e));
 function f(e) {
 	switch (e.seq && e.seq > o.seq + 1 && e.event !== "snapshot" && d({ intent: "resync" }), e.seq && (o.seq = e.seq), e.event) {
 		case "snapshot":
-			o.me = e.you, o.leader = e.leader, o.mode = e.mode, o.stage = e.stage, o.roster = e.roster, o.courseId = e.course_id, o.sessionDocs = new Set(e.session_docs || []), H(), h();
+			o.me = e.you, o.leader = e.leader, o.mode = e.mode, o.stage = e.stage, o.roster = e.roster, o.courseId = e.course_id, o.sessionDocs = new Set(e.session_docs || []), Z(), h();
 			break;
 		case "document":
-			o.sessionDocs = new Set(e.session_docs || []), B(`${e.document.filename} added`), R();
+			o.sessionDocs = new Set(e.session_docs || []), Y(`${e.document.filename} added`), q();
 			break;
 		case "explaining":
-			M(e.selection), N(e);
+			V(e.selection), H(e);
 			break;
 		case "explained":
-			P(e);
+			U(e);
+			break;
+		case "quest_marked":
+			M(e);
+			break;
+		case "quest_progress":
+			Y(`${e.by} ${e.correct ? "cleared one" : "missed one"}`);
 			break;
 		case "graph_progress":
-			B(e.state === "reading" ? `reading ${e.filename} into the graph` : e.state === "failed" ? `could not read ${e.filename || "that"}: ${e.detail || ""}` : `${e.filename}: ${e.nodes} things, ${e.edges} connections`), o.stage.kind === "graph" && e.state === "done" && h();
+			Y(e.state === "reading" ? `reading ${e.filename} into the graph` : e.state === "failed" ? `could not read ${e.filename || "that"}: ${e.detail || ""}` : `${e.filename}: ${e.nodes} things, ${e.edges} connections`), o.stage.kind === "graph" && e.state === "done" && h();
 			break;
 		case "roster":
-			o.roster = e.roster, o.leader = e.leader, p(), V();
+			o.roster = e.roster, o.leader = e.leader, p(), X();
 			break;
 		case "stage":
-			o.stage = e.stage, o.mode = e.mode, o.localPage = null, V(), e.stage.doc_id === o.loadedDoc && e.stage.kind === "reading" ? (e.stage.page !== o.shownPageCache && _(e.stage.page), v(e.stage.page)) : h();
+			o.stage = e.stage, o.mode = e.mode, o.localPage = null, X(), e.stage.doc_id === o.loadedDoc && e.stage.kind === "reading" ? (e.stage.page !== o.shownPageCache && _(e.stage.page), v(e.stage.page)) : h();
 			break;
 		case "mode":
-			o.mode = e.mode, o.stage = e.stage, V();
+			o.mode = e.mode, o.stage = e.stage, X();
 			break;
 		case "post":
-			L(e.post);
+			K(e.post);
 			break;
-		case "posts": F(e.posts);
+		case "posts": W(e.posts);
 	}
 }
 function p() {
@@ -123,7 +135,8 @@ async function m(e, t) {
 }
 async function h() {
 	let e = o.stage, t = i("stage");
-	if (e.kind === "graph") return E();
+	if (e.kind === "graph") return F();
+	if (e.kind === "board") return D();
 	if (e.kind === "idle" || !e.doc_id) {
 		t.innerHTML = `<div class="empty">
       <p>Nothing on the board yet.</p>
@@ -222,27 +235,115 @@ function T() {
 document.addEventListener("visibilitychange", () => {
 	document.hidden && (T(), S.visible.clear());
 }), window.addEventListener("pagehide", T);
-async function E() {
+var E = 25;
+async function D() {
+	i("stageTitle").textContent = "Certification pathway", i("pageNo").textContent = "";
+	let e = await P(`/acc/api/board?classroom_id=${encodeURIComponent(o.classroomId)}`);
+	if (o.board = e, !e.domains.length) {
+		i("stage").innerHTML = "<div class=\"empty\"><p>No pathway yet.</p>\n      <p class=\"dim\">Drop an exam guide on the shelf and the board builds from it.</p></div>";
+		return;
+	}
+	let t = [];
+	e.version_mismatch?.length && t.push(`The board is ${(e.exam || []).join(", ") || "one exam"} but ${e.version_mismatch.map(a).join(", ")} ${e.version_mismatch.length > 1 ? "describe" : "describes"} a different one. Answers may be out of date.`), e.unweighted_domains?.length && t.push(`${e.unweighted_domains.length} domain(s) carry no weighting in the guide, so their share of the exam is unknown.`), i("stage").innerHTML = `<div class="board">
+    <p class="lede">${e.cleared} of ${e.quests} questions cleared across
+      ${e.domains.length} domains. The pale bar is what the exam says the domain
+      is worth; the solid bar is how far you have got.</p>
+    ${t.map((e) => `<p class="warn">${e}</p>`).join("")}
+    ${e.domains.map(O).join("")}
+  </div>`, i("stage").querySelectorAll(".dom").forEach((e) => {
+		e.onclick = () => k(e.dataset.domain);
+	});
+}
+function O(e) {
+	return `<div class="dom" data-domain="${a(e.domain)}" role="button" tabindex="0">
+    <div class="row"><span class="nm">${a(e.domain)}</span>
+      <span class="wt">${e.weight ? e.weight + "% of the exam" : "unweighted"}</span></div>
+    <div class="bar">
+      <span class="weight" style="width:${Math.min(100, e.weight)}%"></span>
+      <span class="done" style="width:${e.progress}%"></span>
+    </div>
+    <div class="meta">
+      <span>${e.cleared}/${e.quests} cleared</span>
+      <span>${e.objectives} objectives</span>
+      <span>${e.attention_share}% of the room's reading</span>
+    </div>
+  </div>`;
+}
+async function k(e) {
+	if (o.queue = (await P(`/acc/api/quests?classroom_id=${encodeURIComponent(o.classroomId)}&domain=${encodeURIComponent(e || "")}&limit=20`)).quests, o.streak = 0, !o.queue.length) {
+		i("stage").innerHTML = `<div class="empty"><p>Nothing left here.</p>
+      <p class="dim">Every question in ${a(e)} is cleared.</p></div>`;
+		return;
+	}
+	A();
+}
+function A() {
+	let e = o.queue.shift();
+	if (!e) return D();
+	o.current = e, o.asked = performance.now(), i("stage").innerHTML = `<div class="quest">
+    <div class="where">${a(e.domain)} · ${e.weight}% · ${a(e.objective)}</div>
+    <p class="ask">${a(e.prompt)}</p>
+    <div class="opts">${e.options.map((e) => `<button class="opt" data-opt="${a(e)}">${a(e)}</button>`).join("")}</div>
+    <div id="verdict"></div>
+  </div>`, i("stage").querySelectorAll(".opt").forEach((e) => {
+		e.onclick = () => j(e.dataset.opt);
+	});
+}
+function j(e) {
+	o.lastChosen = e;
+	let t = (performance.now() - o.asked) / 1e3;
+	i("stage").querySelectorAll(".opt").forEach((e) => {
+		e.disabled = !0;
+	}), o.pendingSeconds = t, d({
+		intent: "quest_answer",
+		quest_id: o.current.quest_id,
+		chosen: e,
+		seconds: t
+	});
+}
+function M(e) {
+	let t = o.pendingSeconds || 0;
+	o.streak = e.correct ? o.streak + 1 : 0;
+	let n = e.correct ? 1 + +(o.streak > 0) + +(t < E) : 0;
+	for (let t of i("stage").querySelectorAll(".opt")) t.dataset.opt === e.answer ? t.classList.add("right") : t.dataset.opt === o.lastChosen && t.classList.add("wrong");
+	i("verdict").innerHTML = `<div class="verdict">
+    <strong>${e.correct ? "★".repeat(n) + "☆".repeat(3 - n) : "Not this time"}</strong>
+    <span class="why">${a(e.why || "")}</span>
+    <cite id="showSource">show me where that is said</cite>
+    <button id="nextQuest" class="primary">Next</button></div>`, i("nextQuest").onclick = A, i("showSource").onclick = () => N(e.chunk_id, e.span);
+}
+async function N(e, t) {
+	o.board, d({
+		intent: "posts",
+		anchor_kind: "reading",
+		anchor_id: ""
+	}), Y("opening the passage that settles it");
+	let n = await P(`/acc/api/source?classroom_id=${encodeURIComponent(o.classroomId)}&chunk_id=${encodeURIComponent(e)}`);
+	if (!n.doc_id) return Y("that passage is no longer on the shelf");
+	await m(n.doc_id, n.filename), setTimeout(() => V(n.text.slice(t?.[0] || 0, t?.[1] || 120)), 600);
+}
+var P = async (e) => (await fetch(r(e), { headers: { Authorization: `Bearer ${o.token}` } })).json();
+async function F() {
 	i("stageTitle").textContent = "What the material is about", i("pageNo").textContent = "";
 	let e = await (await fetch(r(`/acc/api/graph?classroom_id=${encodeURIComponent(o.classroomId)}`), { headers: { Authorization: `Bearer ${o.token}` } })).json();
 	i("stage").innerHTML = e.nodes.length ? t(e) : "<div class=\"empty\"><p>No graph yet.</p>\n         <p class=\"dim\">Upload something and the room reads it into one.</p></div>";
 }
-var D = () => {
+var I = () => {
 	let e = window.getSelection();
 	return e ? e.toString().trim() : "";
-}, O = () => {
+}, L = () => {
 	let e = window.getSelection();
 	return !e || !e.rangeCount ? !1 : i("stage").contains(e.getRangeAt(0).commonAncestorContainer);
 };
-function k(e, t) {
+function R(e, t) {
 	let n = i("selPill");
 	n.style.left = `${Math.max(8, e)}px`, n.style.top = `${t}px`, n.hidden = !1;
 }
-var A = () => {
+var z = () => {
 	i("selPill").hidden = !0;
 };
-function j(e) {
-	let t = D();
+function B(e) {
+	let t = I();
 	if (t) {
 		d({
 			intent: "explain",
@@ -250,13 +351,13 @@ function j(e) {
 			doc_id: o.stage.doc_id || "",
 			page: c() || 0,
 			private: e
-		}), A();
+		}), z();
 		try {
 			window.getSelection().removeAllRanges();
 		} catch {}
 	}
 }
-function M(e) {
+function V(e) {
 	let t = i("stage");
 	t.querySelectorAll("mark.sel").forEach((e) => e.replaceWith(...e.childNodes));
 	let n = (e || "").trim().slice(0, 120).toLowerCase();
@@ -281,31 +382,31 @@ function M(e) {
 		return;
 	}
 }
-function N(e) {
+function H(e) {
 	let t = i("posts");
 	t.querySelector(".empty") && (t.innerHTML = ""), t.insertAdjacentHTML("beforeend", `<li class="post explain pending" id="pending">
       <span class="who">${a(e.by)} asked about a passage</span>
       <span class="quoted">${a(e.selection)}</span>
       <span class="what dim">thinking…</span></li>`), t.scrollTop = t.scrollHeight;
 }
-function P(e) {
+function U(e) {
 	let t = i("pending"), n = e.failed ? `<span class="what dim">could not explain that: ${a(e.detail || "")}</span>` : `<span class="what">${a(e.answer)}</span>` + (e.citations || []).map((e) => `<span class="at">${a(e.filename)} p.${e.page}</span>`).join(""), r = `<li class="post explain">
       <span class="who">${a(e.by)} asked about a passage</span>
       <span class="quoted">${a(e.selection)}</span>${n}</li>`;
 	t ? t.outerHTML = r : i("posts").insertAdjacentHTML("beforeend", r), i("posts").scrollTop = i("posts").scrollHeight;
 }
-function F(e) {
-	i("posts").innerHTML = e.length ? e.map(I).join("") : "<li class=\"empty dim\">No one has said anything about this yet.</li>", i("posts").scrollTop = i("posts").scrollHeight;
+function W(e) {
+	i("posts").innerHTML = e.length ? e.map(G).join("") : "<li class=\"empty dim\">No one has said anything about this yet.</li>", i("posts").scrollTop = i("posts").scrollHeight;
 }
-var I = (e) => `<li class="post">
+var G = (e) => `<li class="post">
     <span class="who">${a(e.member_name)}</span>
     ${e.page ? `<span class="at">p.${e.page}</span>` : ""}
     <span class="what">${a(e.text)}</span></li>`;
-function L(e) {
+function K(e) {
 	let t = i("posts");
-	t.querySelector(".empty") && (t.innerHTML = ""), t.insertAdjacentHTML("beforeend", I(e)), t.scrollTop = t.scrollHeight;
+	t.querySelector(".empty") && (t.innerHTML = ""), t.insertAdjacentHTML("beforeend", G(e)), t.scrollTop = t.scrollHeight;
 }
-async function R() {
+async function q() {
 	let { documents: e } = await (await fetch(r(`/acc/api/documents?classroom_id=${encodeURIComponent(o.classroomId)}`), { headers: { Authorization: `Bearer ${o.token}` } })).json();
 	i("shelf").innerHTML = e.length ? e.map((e) => `<li><button class="doc" data-doc="${a(e.doc_id)}"
         data-name="${a(e.filename)}" ${e.status === "ready" ? "" : "disabled"}>
@@ -313,40 +414,52 @@ async function R() {
         <span class="meta dim">${e.status === "ready" ? `${e.pages} pages` : a(e.detail || e.status)}</span>
       </button></li>`).join("") : "<li class=\"empty dim\">No material yet. Drop a reading, or photograph one.</li>";
 }
-async function z(e) {
+async function J(e) {
 	let t = new FormData();
-	t.append("file", e), t.append("classroom_id", o.classroomId), B(`ingesting ${e.name}`);
+	t.append("file", e), t.append("classroom_id", o.classroomId), Y(`ingesting ${e.name}`);
 	let n = await (await fetch(r("/acc/api/upload"), {
 		method: "POST",
 		headers: { Authorization: `Bearer ${o.token}` },
 		body: t
 	})).json();
-	B(n.detail || `${n.status}: ${n.chunks ?? 0} passages`), await R();
+	Y(n.detail || `${n.status}: ${n.chunks ?? 0} passages`), await q();
 }
-var B = (e) => {
+var Y = (e) => {
 	i("status").textContent = e;
 };
-function V() {
-	i("modeBtn").textContent = o.mode === "follow" ? "Following presenter" : "Reading freely", i("modeBtn").hidden = !s(), i("graphBtn").textContent = o.stage.kind === "graph" ? "← Text" : "Graph", document.body.classList.toggle("is-leader", s());
+function X() {
+	i("modeBtn").textContent = o.mode === "follow" ? "Following presenter" : "Reading freely", i("modeBtn").hidden = !s(), i("graphBtn").textContent = o.stage.kind === "graph" ? "← Text" : "Graph", i("boardBtn").textContent = o.stage.kind === "board" ? "← Text" : "Pathway", document.body.classList.toggle("is-leader", s());
 }
-function H() {
-	p(), V(), R();
+function Z() {
+	p(), X(), q();
 }
-function U() {
+function Q() {
 	i("stage").addEventListener("contextmenu", (e) => {
-		if (!D() || !O()) return A();
-		e.preventDefault(), k(e.clientX, e.clientY + 8);
+		if (!I() || !L()) return z();
+		e.preventDefault(), R(e.clientX, e.clientY + 8);
 	});
 	let e = null;
 	document.addEventListener("selectionchange", () => {
 		clearTimeout(e), e = setTimeout(() => {
-			if (!D() || !O()) return A();
+			if (!I() || !L()) return z();
 			let e = window.getSelection().getRangeAt(0).getBoundingClientRect();
-			!e.width && !e.height || k(e.left, e.bottom + 8);
+			!e.width && !e.height || R(e.left, e.bottom + 8);
 		}, 350);
 	}), document.addEventListener("pointerdown", (e) => {
-		e.target.closest("#selPill") || A();
-	}), i("explainBtn").onclick = () => j(!1), i("explainMeBtn").onclick = () => j(!0), i("graphBtn").onclick = () => {
+		e.target.closest("#selPill") || z();
+	}), i("explainBtn").onclick = () => B(!1), i("explainMeBtn").onclick = () => B(!0), i("boardBtn").onclick = () => {
+		let e = o.stage.kind === "board" ? {
+			...o.stage,
+			kind: o.stage.doc_id ? "reading" : "idle"
+		} : {
+			...o.stage,
+			kind: "board"
+		};
+		s() ? d({
+			intent: "stage",
+			...e
+		}) : (o.stage = e, h());
+	}, i("graphBtn").onclick = () => {
 		let e = o.stage.kind === "graph" ? {
 			...o.stage,
 			kind: o.stage.doc_id ? "reading" : "idle"
@@ -374,11 +487,11 @@ function U() {
 	i("materialBtn").onclick = () => t(!document.body.classList.contains("shelf-open")), i("shelfClose").onclick = () => t(!1);
 	let n = i("drop");
 	n.onclick = () => i("file").click(), i("file").onchange = (e) => {
-		e.target.files[0] && (z(e.target.files[0]), t(!1));
+		e.target.files[0] && (J(e.target.files[0]), t(!1));
 	}, n.ondragover = (e) => {
 		e.preventDefault(), n.classList.add("over");
 	}, n.ondragleave = () => n.classList.remove("over"), n.ondrop = (e) => {
-		e.preventDefault(), n.classList.remove("over"), e.dataTransfer.files[0] && z(e.dataTransfer.files[0]);
+		e.preventDefault(), n.classList.remove("over"), e.dataTransfer.files[0] && J(e.dataTransfer.files[0]);
 	}, i("say").onkeydown = (e) => {
 		if (e.key !== "Enter" || e.shiftKey) return;
 		e.preventDefault();
@@ -392,9 +505,9 @@ function U() {
 		}), e.target.value = "");
 	};
 }
-async function W() {
+async function $() {
 	try {
-		U(), await l(), u(), document.body.classList.remove("booting");
+		Q(), await l(), u(), document.body.classList.remove("booting");
 	} catch (e) {
 		i("boot").innerHTML = `<div style="max-width:34rem;text-align:center">
          <p>Could not join the room.</p>
@@ -404,5 +517,5 @@ async function W() {
 }
 window.addEventListener("unhandledrejection", (e) => {
 	document.body.classList.contains("booting") && (i("boot").textContent = `Could not join the room: ${e.reason?.message || e.reason}`);
-}), W();
+}), $();
 //#endregion

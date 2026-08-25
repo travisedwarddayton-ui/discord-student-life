@@ -129,6 +129,9 @@ CERT_QUESTS_PER_OBJECTIVE = int(os.environ.get("ACC_CERT_QUESTS", "3"))
 # repeated runs converge on the whole board instead of redoing the front of it.
 CERT_DOMAIN_PASSAGES = int(os.environ.get("ACC_CERT_DOMAIN_PASSAGES", "6"))
 CERT_OBJECTIVE_BUDGET = int(os.environ.get("ACC_CERT_OBJECTIVE_BUDGET", "6"))
+# How many passages of study material each objective draws its questions from.
+# The guide says what to know; these are where it is actually explained.
+CERT_SOURCES_PER_OBJECTIVE = int(os.environ.get("ACC_CERT_SOURCES", "2"))
 # A stretch of reading counts as attention once it has been in front of someone
 # this long. Shorter than this is scrolling past, not reading.
 ATTENTION_MIN_SECONDS = int(os.environ.get("ACC_ATTENTION_MIN", "3"))

@@ -335,6 +335,20 @@ async def build_pathway(payload: dict, tenant_id: str = Depends(tenant)):
         (lambda p: room.note_graph({"kind": "pathway", **p})) if room else None)
 
 
+@app.get("/acc/api/source")
+async def source(chunk_id: str, classroom_id: str = "", tenant_id: str = Depends(tenant)):
+    """The passage behind a claim, so "show me where that is said" can be a
+    link rather than a promise."""
+    scope = scope_of(classroom_id, tenant_id)
+    rows = store.table(config.T_CHUNKS).search().where(
+        f"tenant_id = '{scope}' AND chunk_id = '{chunk_id}'").limit(1).to_list()
+    if not rows:
+        return {"doc_id": "", "text": ""}
+    r = rows[0]
+    return {"doc_id": r["doc_id"], "filename": r["filename"],
+            "page": int(r["page"]), "text": r["text"]}
+
+
 @app.get("/acc/api/posts")
 async def posts(classroom_id: str, anchor_kind: str = "", anchor_id: str = "",
                 _: str = Depends(tenant)):

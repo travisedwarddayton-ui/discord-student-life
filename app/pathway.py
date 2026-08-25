@@ -27,6 +27,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from . import config, kgraph, llm, store
+from .embed import get_embedder
 
 KINDS = ("recall", "apply", "discriminate")
 
@@ -73,9 +74,13 @@ Objective: %s
 Rules:
 - Every question must be answerable from the text below, and from nothing else.
 - The right answer must appear in the text.
-- Each wrong option must be plausible to someone who has not read carefully,
-  and must be genuinely wrong. Never write a wrong option that is actually
-  true, and never write one that is obviously silly.
+- Ask about the subject itself. Never ask about the exam: not its weightings,
+  not how many questions it has, not what a domain or task statement is
+  numbered. Those are about the paperwork.
+- Each wrong option must be wrong in a specific way: a neighbouring service, a
+  setting that applies elsewhere, a step in the wrong order, a limit that
+  belongs to something else. Never a heading copied from another section, never
+  something obviously silly, and never an option that is actually true.
 - why explains the answer in one sentence, drawn from the text.
 - q is the fragment that makes the answer correct, copied verbatim.
 - k is one of: recall, apply, discriminate.
@@ -228,11 +233,19 @@ async def objectives(state: PathState) -> PathState:
 
 
 async def quests(state: PathState) -> PathState:
-    """Questions, written from the passage the objective was read out of.
+    """Questions, written from the study material rather than from the guide.
 
-    Only for objectives that do not have any yet, and only a budget of them per
-    run. The board is built across runs rather than in one sitting, which is
-    also what makes it safe to interrupt.
+    An exam guide is a table of contents. It states what a candidate should
+    know and almost never states the thing itself, so questions written from it
+    come out as trivia about its own numbering. The guide is the board; the
+    material the room uploaded is what the questions are made of.
+
+    Each objective retrieves the passages that actually discuss it from
+    everything else on the shelf. If the room has nothing but the guide, the
+    guide is used and the audit says so, because a board with no material
+    behind it is a board of paperwork questions.
+
+    Only objectives that have no questions yet, and only a budget per run.
     """
     board = store.pathway(state["scope"], state["pathway_id"])
     have = {q["objective_id"] for q in board["quests"]}
@@ -240,34 +253,53 @@ async def quests(state: PathState) -> PathState:
     todo = []
     for o in state["objectives"]:
         objective_id = store.stable_id(state["pathway_id"], o["domain"], o["title"])
-        if objective_id in have:
-            continue
-        todo.append(o)
+        if objective_id not in have:
+            todo.append(o)
     state["remaining"] = max(0, len(todo) - config.CERT_OBJECTIVE_BUDGET)
 
+    embedder = get_embedder()
     out: list[dict] = []
     for o in todo[:config.CERT_OBJECTIVE_BUDGET]:
-        try:
-            parsed = llm.json_object(await llm.complete(
-                QUESTS % (config.CERT_QUESTS_PER_OBJECTIVE, o["title"],
-                          o["chunk"]["text"][:config.CERT_GUIDE_CHARS]),
-                max_tokens=2000))
-        except Exception:
-            continue
-        for q in parsed.get("c", [])[:config.CERT_QUESTS_PER_OBJECTIVE]:
-            prompt = str(q.get("p") or "").strip()
-            answer = str(q.get("a") or "").strip()
-            wrong = [str(x).strip() for x in (q.get("x") or []) if str(x).strip()]
-            if not prompt or not answer or len(wrong) < 2:
+        for src in await _material_for(state, o, embedder):
+            try:
+                parsed = llm.json_object(await llm.complete(
+                    QUESTS % (config.CERT_QUESTS_PER_OBJECTIVE, o["title"],
+                              src["text"][:config.CERT_GUIDE_CHARS]),
+                    max_tokens=2000))
+            except Exception:
                 continue
-            out.append({
-                "objective": o, "kind": str(q.get("k") or "recall").strip().lower(),
-                "prompt": prompt, "answer": answer, "distractors": wrong[:3],
-                "why": str(q.get("why") or "").strip(),
-                "quote": str(q.get("q") or "").strip(), "chunk": o["chunk"],
-            })
+            for q in parsed.get("c", [])[:config.CERT_QUESTS_PER_OBJECTIVE]:
+                prompt = str(q.get("p") or "").strip()
+                answer = str(q.get("a") or "").strip()
+                wrong = [str(x).strip() for x in (q.get("x") or []) if str(x).strip()]
+                if not prompt or not answer or len(wrong) < 2:
+                    continue
+                out.append({
+                    "objective": o, "kind": str(q.get("k") or "recall").strip().lower(),
+                    "prompt": prompt, "answer": answer, "distractors": wrong[:3],
+                    "why": str(q.get("why") or "").strip(),
+                    "quote": str(q.get("q") or "").strip(), "chunk": src,
+                })
     state["quests"] = out
     return state
+
+
+async def _material_for(state: PathState, objective: dict, embedder) -> list[dict]:
+    """The passages that actually discuss this objective, from the shelf.
+
+    Retrieval rather than keyword match, because the guide says "perform data
+    ingestion" and the material says "Firehose delivers to S3". Those share no
+    words and are the same subject.
+    """
+    vector = (await embedder.embed([objective["title"]], is_query=True))[0]
+    hits = store.search_chunks(state["scope"], vector,
+                               config.CERT_SOURCES_PER_OBJECTIVE * 3, None)
+    material = [h for h in hits if h["doc_id"] != state["doc_id"]]
+    if material:
+        return material[:config.CERT_SOURCES_PER_OBJECTIVE]
+    # Nothing but the guide on the shelf. Use it, and let the audit say so.
+    state["guide_only"] = True
+    return [objective["chunk"]]
 
 
 # A guide talks about itself as well as about the subject: how long the exam
@@ -275,21 +307,31 @@ async def quests(state: PathState) -> PathState:
 # none of it is the thing being certified. A student who can recite the
 # weightings has learned the packaging.
 _ABOUT_THE_EXAM = re.compile(
-    r"scored content|of the exam|exam content|passing score|how (long|many)|"
-    r"number of questions|question format|response type", re.I)
+    r"scored content|of the exam|in the exam|exam content|exam guide|passing score|"
+    r"weighting|weighted|what percentage|how (long|many|much)|number of questions|"
+    r"question format|response type|task statement \d|domain \d|which domain", re.I)
+# An answer that is only a percentage, a count, or a domain heading is the guide
+# describing its own shape rather than the subject.
+_SHAPE_ANSWER = re.compile(
+    r"^[\d.]+\s*%?( of scored content)?$|^\d+\s*(minutes|questions|domains)?$|"
+    r"^domain \d", re.I)
 
 
 def _is_about_the_subject(q: dict) -> bool:
+    """A guide talks about itself as well as about the subject: how long the
+    exam is, what each domain is worth, how the objectives are numbered. All of
+    it is grounded and none of it is the thing being certified. A student who
+    can recite the weightings has learned the packaging."""
     if _ABOUT_THE_EXAM.search(q["prompt"]):
         return False
-    # A bare percentage or a count as the answer is nearly always the guide
-    # describing its own shape.
-    return not re.fullmatch(r"[\d.]+\s*%?|\d+\s*(minutes|questions)?", q["answer"].strip())
+    return not _SHAPE_ANSWER.match(q["answer"].strip())
 
 
 def ground(state: PathState) -> PathState:
     """The answer has to be in the guide, and has to be about the subject
     rather than about the exam's own packaging. Arithmetic, no model."""
+    headings = {kgraph.normalise(d["name"]) for d in state.get("domains", [])}
+    headings |= {kgraph.normalise(o["title"]) for o in state.get("objectives", [])}
     kept = []
     for q in state["quests"]:
         if not _is_about_the_subject(q):
@@ -299,9 +341,13 @@ def ground(state: PathState) -> PathState:
             continue
         if q["kind"] not in KINDS:
             q["kind"] = "recall"
-        # A distractor that repeats the answer is not a distractor.
-        q["distractors"] = [d for d in q["distractors"]
-                            if kgraph.normalise(d) != kgraph.normalise(q["answer"])]
+        # A distractor that repeats the answer is not a distractor, and one
+        # that is simply a neighbouring domain or objective heading is
+        # answerable from the table of contents rather than from the material.
+        answer = kgraph.normalise(q["answer"])
+        q["distractors"] = [
+            d for d in q["distractors"]
+            if kgraph.normalise(d) != answer and kgraph.normalise(d) not in headings]
         if len(q["distractors"]) < 2:
             continue
         kept.append({**q, "span": span})
