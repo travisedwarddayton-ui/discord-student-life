@@ -9,10 +9,12 @@ tenant, so a crafted request cannot read another student's material.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import pathlib
 
 import httpx
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
+                     Response, UploadFile)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -222,12 +224,32 @@ async def job(job_id: str):
     return row
 
 
+def _asset_stamp() -> str:
+    """A version for the client assets, from their own bytes on disk.
+
+    There is no way to force a reload inside an Activity: no address bar, no
+    hard refresh. A stale bundle there is indistinguishable from a bug that was
+    never fixed, and it cost a round trip to work that out. Stamping the URLs
+    means a rebuilt asset is simply a different asset.
+    """
+    parts = []
+    for name in ("classroom.js", "classroom.css"):
+        try:
+            st = (STATIC / name).stat()
+            parts.append(f"{int(st.st_mtime)}-{st.st_size}")
+        except OSError:
+            parts.append("0")
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:10]
+
+
 @app.get("/")
 @app.get("/acc/classroom")
 async def room_page():
     """The room is the product. It is also the Activity's launch URL, which is
     the only page the Embedded App SDK can complete its handshake from."""
-    return FileResponse(STATIC / "classroom.html")
+    html = (STATIC / "classroom.html").read_text().replace("__V__", _asset_stamp())
+    return Response(content=html, media_type="text/html",
+                    headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/acc/overlay")

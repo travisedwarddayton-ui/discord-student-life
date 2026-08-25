@@ -48,19 +48,19 @@ function l() {
 		t.send(JSON.stringify({
 			token: a.token,
 			course_id: a.courseId
-		})), E("connected");
+		})), T("connected");
 	}, t.onclose = () => {
-		E("reconnecting"), setTimeout(l, 2e3);
+		T("reconnecting"), setTimeout(l, 2e3);
 	}, t.onmessage = (e) => d(JSON.parse(e.data));
 }
 var u = (e) => a.ws?.readyState === 1 && a.ws.send(JSON.stringify(e));
 function d(e) {
 	switch (e.seq && e.seq > a.seq + 1 && e.event !== "snapshot" && u({ intent: "resync" }), e.seq && (a.seq = e.seq), e.event) {
 		case "snapshot":
-			a.me = e.you, a.leader = e.leader, a.mode = e.mode, a.stage = e.stage, a.roster = e.roster, a.courseId = e.course_id, a.sessionDocs = new Set(e.session_docs || []), O(), m();
+			a.me = e.you, a.leader = e.leader, a.mode = e.mode, a.stage = e.stage, a.roster = e.roster, a.courseId = e.course_id, a.sessionDocs = new Set(e.session_docs || []), D(), m();
 			break;
 		case "document":
-			a.sessionDocs = new Set(e.session_docs || []), E(`${e.document.filename} added`), w();
+			a.sessionDocs = new Set(e.session_docs || []), T(`${e.document.filename} added`), C();
 			break;
 		case "explaining":
 			highlight(e.selection), pendingExplain(e);
@@ -69,21 +69,21 @@ function d(e) {
 			resolveExplain(e);
 			break;
 		case "graph_progress":
-			E(e.state === "reading" ? `reading ${e.filename} into the graph` : e.state === "failed" ? `could not read ${e.filename || "that"}: ${e.detail || ""}` : `${e.filename}: ${e.nodes} things, ${e.edges} connections`), a.stage.kind === "graph" && e.state === "done" && m();
+			T(e.state === "reading" ? `reading ${e.filename} into the graph` : e.state === "failed" ? `could not read ${e.filename || "that"}: ${e.detail || ""}` : `${e.filename}: ${e.nodes} things, ${e.edges} connections`), a.stage.kind === "graph" && e.state === "done" && m();
 			break;
 		case "roster":
-			a.roster = e.roster, a.leader = e.leader, f(), D();
+			a.roster = e.roster, a.leader = e.leader, f(), E();
 			break;
 		case "stage":
-			a.stage = e.stage, a.mode = e.mode, a.localPage = null, D(), e.stage.doc_id === a.loadedDoc && e.stage.kind === "reading" ? (e.stage.page !== a.shownPageCache && g(e.stage.page), _(e.stage.page)) : m();
+			a.stage = e.stage, a.mode = e.mode, a.localPage = null, E(), e.stage.doc_id === a.loadedDoc && e.stage.kind === "reading" ? (e.stage.page !== a.shownPageCache && g(e.stage.page), _(e.stage.page)) : m();
 			break;
 		case "mode":
-			a.mode = e.mode, a.stage = e.stage, D();
+			a.mode = e.mode, a.stage = e.stage, E();
 			break;
 		case "post":
-			C(e.post);
+			S(e.post);
 			break;
-		case "posts": x(e.posts);
+		case "posts": b(e.posts);
 	}
 }
 function f() {
@@ -172,35 +172,17 @@ function y() {
 	}
 }
 function b(e) {
-	let t = a.pagesWithText, n = s(), r;
-	if (t.length) {
-		let i = t.indexOf(n), a = i === -1 ? t.findIndex((t) => e > 0 ? t > n : t < n) : i + e;
-		r = t[Math.max(0, Math.min(t.length - 1, a === -1 ? 0 : a))];
-	} else r = Math.max(1, n + e);
-	if (r !== n) {
-		if (a.mode === "free" && !o()) {
-			a.localPage = r, m();
-			return;
-		}
-		o() && u({
-			intent: "stage",
-			...a.stage,
-			page: r
-		});
-	}
+	r("posts").innerHTML = e.length ? e.map(x).join("") : "<li class=\"empty dim\">No one has said anything about this yet.</li>", r("posts").scrollTop = r("posts").scrollHeight;
 }
-function x(e) {
-	r("posts").innerHTML = e.length ? e.map(S).join("") : "<li class=\"empty dim\">No one has said anything about this yet.</li>", r("posts").scrollTop = r("posts").scrollHeight;
-}
-var S = (e) => `<li class="post">
+var x = (e) => `<li class="post">
     <span class="who">${i(e.member_name)}</span>
     ${e.page ? `<span class="at">p.${e.page}</span>` : ""}
     <span class="what">${i(e.text)}</span></li>`;
-function C(e) {
+function S(e) {
 	let t = r("posts");
-	t.querySelector(".empty") && (t.innerHTML = ""), t.insertAdjacentHTML("beforeend", S(e)), t.scrollTop = t.scrollHeight;
+	t.querySelector(".empty") && (t.innerHTML = ""), t.insertAdjacentHTML("beforeend", x(e)), t.scrollTop = t.scrollHeight;
 }
-async function w() {
+async function C() {
 	let { documents: e } = await (await fetch(n(`/acc/api/documents?classroom_id=${encodeURIComponent(a.classroomId)}`), { headers: { Authorization: `Bearer ${a.token}` } })).json();
 	r("shelf").innerHTML = e.length ? e.map((e) => `<li><button class="doc" data-doc="${i(e.doc_id)}"
         data-name="${i(e.filename)}" ${e.status === "ready" ? "" : "disabled"}>
@@ -208,29 +190,27 @@ async function w() {
         <span class="meta dim">${e.status === "ready" ? `${e.pages} pages` : i(e.detail || e.status)}</span>
       </button></li>`).join("") : "<li class=\"empty dim\">No material yet. Drop a reading, or photograph one.</li>";
 }
-async function T(e) {
+async function w(e) {
 	let t = new FormData();
-	t.append("file", e), t.append("classroom_id", a.classroomId), E(`ingesting ${e.name}`);
+	t.append("file", e), t.append("classroom_id", a.classroomId), T(`ingesting ${e.name}`);
 	let r = await (await fetch(n("/acc/api/upload"), {
 		method: "POST",
 		headers: { Authorization: `Bearer ${a.token}` },
 		body: t
 	})).json();
-	E(r.detail || `${r.status}: ${r.chunks ?? 0} passages`), await w();
+	T(r.detail || `${r.status}: ${r.chunks ?? 0} passages`), await C();
 }
-var E = (e) => {
+var T = (e) => {
 	r("status").textContent = e;
 };
+function E() {
+	r("modeBtn").textContent = a.mode === "follow" ? "Following presenter" : "Reading freely", r("modeBtn").hidden = !o(), r("graphBtn").textContent = a.stage.kind === "graph" ? "← Text" : "Graph", document.body.classList.toggle("is-leader", o());
+}
 function D() {
-	r("modeBtn").textContent = a.mode === "follow" ? "Following presenter" : "Reading freely", r("modeBtn").hidden = !o();
-	let e = a.stage.kind === "graph";
-	r("graphBtn").textContent = e ? "← Text" : "Graph", r("prev").disabled = r("next").disabled = a.stage.kind === "idle" || e, document.body.classList.toggle("is-leader", o());
+	f(), E(), C();
 }
 function O() {
-	f(), D(), w();
-}
-function k() {
-	r("prev").onclick = () => b(-1), r("next").onclick = () => b(1), r("stage").addEventListener("contextmenu", (e) => {
+	r("stage").addEventListener("contextmenu", (e) => {
 		if (!selectedText() || !selectionInStage()) return hidePill();
 		e.preventDefault(), showPill(e.clientX, e.clientY + 8);
 	});
@@ -268,10 +248,10 @@ function k() {
 		t && p(t.dataset.doc, t.dataset.name);
 	};
 	let t = r("drop");
-	t.onclick = () => r("file").click(), r("file").onchange = (e) => e.target.files[0] && T(e.target.files[0]), t.ondragover = (e) => {
+	t.onclick = () => r("file").click(), r("file").onchange = (e) => e.target.files[0] && w(e.target.files[0]), t.ondragover = (e) => {
 		e.preventDefault(), t.classList.add("over");
 	}, t.ondragleave = () => t.classList.remove("over"), t.ondrop = (e) => {
-		e.preventDefault(), t.classList.remove("over"), e.dataTransfer.files[0] && T(e.dataTransfer.files[0]);
+		e.preventDefault(), t.classList.remove("over"), e.dataTransfer.files[0] && w(e.dataTransfer.files[0]);
 	}, r("say").onkeydown = (e) => {
 		if (e.key !== "Enter" || e.shiftKey) return;
 		e.preventDefault();
@@ -285,9 +265,9 @@ function k() {
 		}), e.target.value = "");
 	};
 }
-async function A() {
+async function k() {
 	try {
-		k(), await c(), l(), document.body.classList.remove("booting");
+		O(), await c(), l(), document.body.classList.remove("booting");
 	} catch (e) {
 		r("boot").innerHTML = `<div style="max-width:34rem;text-align:center">
          <p>Could not join the room.</p>
@@ -297,5 +277,5 @@ async function A() {
 }
 window.addEventListener("unhandledrejection", (e) => {
 	document.body.classList.contains("booting") && (r("boot").textContent = `Could not join the room: ${e.reason?.message || e.reason}`);
-}), A();
+}), k();
 //#endregion

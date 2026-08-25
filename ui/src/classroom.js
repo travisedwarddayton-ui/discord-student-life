@@ -243,27 +243,6 @@ function onStageScroll() {
   }, 400)
 }
 
-function turnPage(delta) {
-  // Step to the next page that has text. Paging through blanks is not
-  // navigation, it is the reader looking broken.
-  const pages = state.pagesWithText
-  const here = shownPage()
-  let next
-  if (pages.length) {
-    const at = pages.indexOf(here)
-    const idx = at === -1
-      ? pages.findIndex((p) => (delta > 0 ? p > here : p < here))
-      : at + delta
-    next = pages[Math.max(0, Math.min(pages.length - 1, idx === -1 ? 0 : idx))]
-  } else {
-    next = Math.max(1, here + delta)
-  }
-  if (next === here) return
-  if (state.mode === 'free' && !isLeader()) { state.localPage = next; loadStage(); return }
-  if (!isLeader()) return
-  send({ intent: 'stage', ...state.stage, page: next })
-}
-
 // --- discussion --------------------------------------------------------------
 
 function renderPosts(posts) {
@@ -322,17 +301,13 @@ const setStatus = (t) => { $('status').textContent = t }
 function renderBar() {
   $('modeBtn').textContent = state.mode === 'follow' ? 'Following presenter' : 'Reading freely'
   $('modeBtn').hidden = !isLeader()
-  const inGraph = state.stage.kind === 'graph'
-  $('graphBtn').textContent = inGraph ? '← Text' : 'Graph'
-  $('prev').disabled = $('next').disabled = state.stage.kind === 'idle' || inGraph
+  $('graphBtn').textContent = state.stage.kind === 'graph' ? '← Text' : 'Graph'
   document.body.classList.toggle('is-leader', isLeader())
 }
 
 function renderAll() { renderRoster(); renderBar(); loadShelf() }
 
 function wire() {
-  $('prev').onclick = () => turnPage(-1)
-  $('next').onclick = () => turnPage(1)
   // Right-click is the desktop gesture. A long press never right-clicks on a
   // phone, so selectionchange raises the same pill there instead.
   $('stage').addEventListener('contextmenu', (e) => {
