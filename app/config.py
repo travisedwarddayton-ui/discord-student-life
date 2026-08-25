@@ -31,6 +31,14 @@ T_EDGES = "acc_edges"
 # Tombstones: which passages have already been read into the graph, so a
 # re-run skips them instead of paying for them again.
 T_KG_RUNS = "acc_kg_runs"
+# The certification pathway: what the room is working towards, read out of an
+# uploaded exam guide and never out of anything this service knows already.
+T_PATHWAY = "acc_pathway"
+T_OBJECTIVES = "acc_objectives"
+T_QUESTS = "acc_quests"
+T_QUEST_RUNS = "acc_quest_runs"
+# Where attention actually went. The one thing the room was throwing away.
+T_ATTENTION = "acc_attention"
 
 # Confidence below which a reading is left unfiled rather than guessed into an
 # assignment. Filing a reading under the wrong week is worse than not filing it.
@@ -110,6 +118,20 @@ KG_PASSAGE_BUDGET = int(os.environ.get("ACC_KG_PASSAGES", "24"))
 # at 0.918.
 KG_MERGE_COSINE = float(os.environ.get("ACC_KG_MERGE_COSINE", "0.90"))
 KG_MAX_TOKENS = int(os.environ.get("ACC_KG_MAX_TOKENS", "2000"))
+
+# --- certification pathway ---------------------------------------------------
+# How much of the guide to read per pass, and how many quests to write per
+# objective. Both are budgets against one shared card, not quality settings.
+CERT_GUIDE_CHARS = int(os.environ.get("ACC_CERT_GUIDE_CHARS", "1400"))
+CERT_QUESTS_PER_OBJECTIVE = int(os.environ.get("ACC_CERT_QUESTS", "3"))
+# A full guide is hundreds of model calls on one shared card, so a run takes a
+# bite and stops. Objectives that already have questions are skipped, so
+# repeated runs converge on the whole board instead of redoing the front of it.
+CERT_DOMAIN_PASSAGES = int(os.environ.get("ACC_CERT_DOMAIN_PASSAGES", "6"))
+CERT_OBJECTIVE_BUDGET = int(os.environ.get("ACC_CERT_OBJECTIVE_BUDGET", "6"))
+# A stretch of reading counts as attention once it has been in front of someone
+# this long. Shorter than this is scrolling past, not reading.
+ATTENTION_MIN_SECONDS = int(os.environ.get("ACC_ATTENTION_MIN", "3"))
 
 MAX_UPLOAD_BYTES = int(os.environ.get("ACC_MAX_UPLOAD_BYTES", str(40 * 1024 * 1024)))
 # How much of a document the stage will hold at once. Big enough that ordinary

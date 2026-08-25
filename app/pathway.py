@@ -1,0 +1,469 @@
+"""The certification pathway, read out of the guide and nowhere else.
+
+    read ─▶ domains ─▶ objectives ─▶ quests ─▶ ground ─▶ attest ─▶ commit ─▶ audit
+
+A certification is the one kind of material that already comes with its own
+structure: an exam guide states the domains, what each is worth, and the
+objectives inside them. That structure is the game board, and the reason this
+module refuses to invent any of it.
+
+The rule the whole file exists to enforce: **every domain, objective and quest
+must carry a character span in the uploaded guide.** A quest that cannot point
+at the sentence that makes it true is dropped, not softened. This matters more
+here than anywhere else in the service, because a plausible wrong answer in a
+study game is not a bad answer, it is a taught error: the student remembers it,
+repeats it in the exam, and blames themselves.
+
+Nothing about Snowflake, or any other certification, appears below. The guide
+is an upload. Anything the guide does not say is not in the game.
+"""
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from typing import Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from . import config, kgraph, llm, store
+
+KINDS = ("recall", "apply", "discriminate")
+
+DOMAINS = """Read this exam guide and list its domains.
+
+A domain is a top level section the exam is divided into. The guide usually
+states what each is worth as a percentage or a weighting.
+
+Rules:
+- Only domains this guide names. Do not add any you know of from elsewhere.
+- name exactly as the guide writes it.
+- w is the weighting as a number out of 100, or 0 if the guide gives none.
+- q is the fragment you read it from, copied verbatim, at most 100 characters.
+
+JSON only:
+{"d":[{"name":"","w":0,"q":""}]}
+
+Guide:
+%s"""
+
+OBJECTIVES = """This is part of an exam guide, from the domain "%s".
+
+List the objectives it states for that domain: the things a candidate is
+expected to be able to do or know.
+
+Rules:
+- Only objectives written in this text. Nothing implied, nothing from
+  elsewhere, nothing you think ought to be there.
+- t is the objective, in the guide's own words where possible.
+- q is the fragment you read it from, copied verbatim, at most 100 characters.
+- At most 12.
+
+JSON only:
+{"o":[{"t":"","q":""}]}
+
+Text:
+%s"""
+
+QUESTS = """Write %d exam style questions for this single objective, using only
+the text supplied.
+
+Objective: %s
+
+Rules:
+- Every question must be answerable from the text below, and from nothing else.
+- The right answer must appear in the text.
+- Each wrong option must be plausible to someone who has not read carefully,
+  and must be genuinely wrong. Never write a wrong option that is actually
+  true, and never write one that is obviously silly.
+- why explains the answer in one sentence, drawn from the text.
+- q is the fragment that makes the answer correct, copied verbatim.
+- k is one of: recall, apply, discriminate.
+
+JSON only:
+{"c":[{"k":"","p":"","a":"","x":["",""],"why":"","q":""}]}
+
+Text:
+%s"""
+
+ATTEST = """Does this text state the answer to this question, on its own,
+without outside knowledge?
+
+Question: %s
+Answer: %s
+
+Text: %s
+
+Answer JSON only: {"supported": true} or {"supported": false}"""
+
+WRONG = """Is this option a WRONG answer to this question, according to the
+text? An option that is actually correct, or that the text supports, is not a
+wrong answer.
+
+Question: %s
+Option: %s
+
+Text: %s
+
+Answer JSON only: {"wrong": true} or {"wrong": false}"""
+
+
+class PathState(TypedDict, total=False):
+    remaining: int
+    scope: str
+    doc_id: str
+    pathway_id: str
+    title: str
+
+    passages: list[Any]
+    domains: list[Any]
+    objectives: list[Any]
+    quests: list[Any]
+    kept: list[Any]
+    detail: str
+    audit: list[str]
+    counts: dict
+
+
+# --- helpers -----------------------------------------------------------------
+
+def _span(passage: dict, quote: str, fallback: str = "") -> tuple[int, int] | None:
+    """Where in the guide this came from. A claim without one does not survive."""
+    for candidate in (quote, fallback):
+        if not candidate:
+            continue
+        found = kgraph.span_of(passage["text"], candidate[:120])
+        if found:
+            return found
+    return None
+
+
+def _weight(value: Any) -> float:
+    try:
+        w = float(str(value).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return 0.0
+    return w if 0 < w <= 100 else 0.0
+
+
+# --- nodes -------------------------------------------------------------------
+
+def read(state: PathState) -> PathState:
+    passages = store.chunks_for(state["scope"], state["doc_id"])
+    state["passages"] = passages
+    state["pathway_id"] = store.stable_id(state["scope"], state["doc_id"])
+    if not passages:
+        state["detail"] = "the guide has no indexed text to read"
+    return state
+
+
+async def domains(state: PathState) -> PathState:
+    """Domains, with what the guide says each is worth.
+
+    Read across the whole guide rather than the first passage, because a guide
+    states its weightings in one table and then never again.
+    """
+    # A guide states its weightings in one table and then never again, so look
+    # where a weighting could be before spending a call on a page of prose.
+    likely = [c for c in state["passages"] if "%" in c["text"]]
+    pool = (likely or state["passages"])[:config.CERT_DOMAIN_PASSAGES]
+
+    found: dict[str, dict] = {}
+    for c in pool:
+        try:
+            parsed = llm.json_object(
+                await llm.complete(DOMAINS % c["text"][:config.CERT_GUIDE_CHARS],
+                                   max_tokens=1200))
+        except Exception:
+            continue
+        for d in parsed.get("d", [])[:12]:
+            name = str(d.get("name") or "").strip()
+            if not name or len(name) > 90:
+                continue
+            span = _span(c, str(d.get("q") or ""), name)
+            if not span:
+                continue                      # the guide does not say it here
+            key = kgraph.normalise(name)
+            prior = found.get(key)
+            weight = _weight(d.get("w"))
+            if prior is None or (weight and not prior["weight"]):
+                found[key] = {"name": name, "weight": weight, "chunk": c, "span": span}
+    state["domains"] = list(found.values())
+    return state
+
+
+async def objectives(state: PathState) -> PathState:
+    """The objectives inside each domain, each anchored to where it is written."""
+    out: list[dict] = []
+    for c in state["passages"]:
+        for d in state["domains"]:
+            # Only ask about a domain in passages that actually mention it.
+            if not kgraph.span_of(c["text"], d["name"]):
+                continue
+            try:
+                parsed = llm.json_object(await llm.complete(
+                    OBJECTIVES % (d["name"], c["text"][:config.CERT_GUIDE_CHARS]),
+                    max_tokens=1400))
+            except Exception:
+                continue
+            for o in parsed.get("o", [])[:12]:
+                title = str(o.get("t") or "").strip()
+                if not title or len(title) < 6:
+                    continue
+                span = _span(c, str(o.get("q") or ""), title)
+                if not span:
+                    continue
+                out.append({"domain": d["name"], "weight": d["weight"], "title": title,
+                            "chunk": c, "span": span})
+    # One objective per wording per domain; a guide repeats itself across pages.
+    seen, unique = set(), []
+    for o in out:
+        key = (kgraph.normalise(o["domain"]), kgraph.normalise(o["title"]))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(o)
+    state["objectives"] = unique
+    return state
+
+
+async def quests(state: PathState) -> PathState:
+    """Questions, written from the passage the objective was read out of.
+
+    Only for objectives that do not have any yet, and only a budget of them per
+    run. The board is built across runs rather than in one sitting, which is
+    also what makes it safe to interrupt.
+    """
+    board = store.pathway(state["scope"], state["pathway_id"])
+    have = {q["objective_id"] for q in board["quests"]}
+
+    todo = []
+    for o in state["objectives"]:
+        objective_id = store.stable_id(state["pathway_id"], o["domain"], o["title"])
+        if objective_id in have:
+            continue
+        todo.append(o)
+    state["remaining"] = max(0, len(todo) - config.CERT_OBJECTIVE_BUDGET)
+
+    out: list[dict] = []
+    for o in todo[:config.CERT_OBJECTIVE_BUDGET]:
+        try:
+            parsed = llm.json_object(await llm.complete(
+                QUESTS % (config.CERT_QUESTS_PER_OBJECTIVE, o["title"],
+                          o["chunk"]["text"][:config.CERT_GUIDE_CHARS]),
+                max_tokens=2000))
+        except Exception:
+            continue
+        for q in parsed.get("c", [])[:config.CERT_QUESTS_PER_OBJECTIVE]:
+            prompt = str(q.get("p") or "").strip()
+            answer = str(q.get("a") or "").strip()
+            wrong = [str(x).strip() for x in (q.get("x") or []) if str(x).strip()]
+            if not prompt or not answer or len(wrong) < 2:
+                continue
+            out.append({
+                "objective": o, "kind": str(q.get("k") or "recall").strip().lower(),
+                "prompt": prompt, "answer": answer, "distractors": wrong[:3],
+                "why": str(q.get("why") or "").strip(),
+                "quote": str(q.get("q") or "").strip(), "chunk": o["chunk"],
+            })
+    state["quests"] = out
+    return state
+
+
+# A guide talks about itself as well as about the subject: how long the exam
+# is, what each domain is worth, how it is scored. All of that is grounded, and
+# none of it is the thing being certified. A student who can recite the
+# weightings has learned the packaging.
+_ABOUT_THE_EXAM = re.compile(
+    r"scored content|of the exam|exam content|passing score|how (long|many)|"
+    r"number of questions|question format|response type", re.I)
+
+
+def _is_about_the_subject(q: dict) -> bool:
+    if _ABOUT_THE_EXAM.search(q["prompt"]):
+        return False
+    # A bare percentage or a count as the answer is nearly always the guide
+    # describing its own shape.
+    return not re.fullmatch(r"[\d.]+\s*%?|\d+\s*(minutes|questions)?", q["answer"].strip())
+
+
+def ground(state: PathState) -> PathState:
+    """The answer has to be in the guide, and has to be about the subject
+    rather than about the exam's own packaging. Arithmetic, no model."""
+    kept = []
+    for q in state["quests"]:
+        if not _is_about_the_subject(q):
+            continue
+        span = _span(q["chunk"], q["quote"], q["answer"])
+        if not span:
+            continue
+        if q["kind"] not in KINDS:
+            q["kind"] = "recall"
+        # A distractor that repeats the answer is not a distractor.
+        q["distractors"] = [d for d in q["distractors"]
+                            if kgraph.normalise(d) != kgraph.normalise(q["answer"])]
+        if len(q["distractors"]) < 2:
+            continue
+        kept.append({**q, "span": span})
+    state["quests"] = kept
+    return state
+
+
+async def attest(state: PathState) -> PathState:
+    """Two questions per quest, and both have to come back right.
+
+    Does the guide support the answer, and is each wrong option actually wrong?
+    The second is the one that matters. An unchecked distractor that happens to
+    be true teaches the student something false and then marks them down for
+    knowing it.
+    """
+    kept = []
+    for q in state["quests"]:
+        text = q["chunk"]["text"][:1200]
+        if not await llm.yes_no(ATTEST % (q["prompt"], q["answer"], text), "supported"):
+            continue
+        good = []
+        for d in q["distractors"]:
+            if await llm.yes_no(WRONG % (q["prompt"], d, text), "wrong"):
+                good.append(d)
+        if len(good) < 2:
+            continue
+        kept.append({**q, "distractors": good[:3]})
+    state["kept"] = kept
+    total = len(state.get("quests") or [])
+    state["detail"] = (f"{len(kept)} of {total} questions held up against the guide"
+                       if total else "no questions could be written from this guide")
+    return state
+
+
+def commit(state: PathState) -> PathState:
+    scope, pathway_id = state["scope"], state["pathway_id"]
+    # No wholesale drop: a run adds to the board rather than replacing it, and
+    # stable ids mean re-reading the same objective corrects its row in place.
+    store.upsert_pathway({
+        "pathway_id": pathway_id, "scope": scope, "source_doc_id": state["doc_id"],
+        "title": state.get("title") or "Certification pathway",
+        "created_at": store.now(),
+    })
+
+    objective_rows, quest_rows = {}, []
+    for i, q in enumerate(state.get("kept", [])):
+        o = q["objective"]
+        objective_id = store.stable_id(pathway_id, o["domain"], o["title"])
+        objective_rows.setdefault(objective_id, {
+            "objective_id": objective_id, "pathway_id": pathway_id, "scope": scope,
+            "domain": o["domain"], "domain_weight": float(o["weight"]),
+            "title": o["title"], "detail": "", "ordinal": len(objective_rows),
+            "chunk_id": o["chunk"]["chunk_id"],
+            "span_start": int(o["span"][0]), "span_end": int(o["span"][1]),
+            "created_at": store.now(),
+        })
+        quest_rows.append({
+            "quest_id": store.stable_id(objective_id, q["prompt"]),
+            "objective_id": objective_id, "pathway_id": pathway_id, "scope": scope,
+            "kind": q["kind"], "prompt": q["prompt"], "answer": q["answer"],
+            "distractors": json.dumps(q["distractors"]), "why": q["why"],
+            "chunk_id": q["chunk"]["chunk_id"],
+            "span_start": int(q["span"][0]), "span_end": int(q["span"][1]),
+            "created_at": store.now(),
+        })
+
+    store.upsert_objectives(list(objective_rows.values()))
+    store.upsert_quests(quest_rows)
+    store.refresh_catalog()
+    board = store.pathway(scope, pathway_id)
+    state["counts"] = {
+        "domains_found": len(state.get("domains") or []),
+        "objectives_written": len(objective_rows), "quests_written": len(quest_rows),
+        "objectives_total": len(board["objectives"]), "quests_total": len(board["quests"]),
+        "objectives_remaining": int(state.get("remaining") or 0),
+    }
+    return state
+
+
+def audit(state: PathState) -> PathState:
+    """Post-conditions. Fails closed, and reports coverage rather than implying it.
+
+    The brief asked for every domain and every topic to be covered. The honest
+    thing a machine can say is which of the domains it found in the guide came
+    out with objectives and questions attached, and which did not. Silence about
+    a gap reads as completeness, and completeness is exactly the claim a student
+    would rely on.
+    """
+    problems: list[str] = []
+    scope = state["scope"]
+    pathway_id = state.get("pathway_id", "")
+    if not state.get("passages"):
+        state["audit"] = ["the guide had no indexed text"]
+        return state
+
+    board = store.pathway(scope, pathway_id)
+    found = {kgraph.normalise(d["name"]) for d in state.get("domains", [])}
+    covered = {kgraph.normalise(o["domain"]) for o in board["objectives"]}
+    missing = sorted(found - covered)
+    if missing:
+        problems.append(f"{len(missing)} of {len(found)} domains produced no objective")
+
+    bare = [o for o in board["objectives"]
+            if not any(q["objective_id"] == o["objective_id"] for q in board["quests"])]
+    if bare:
+        problems.append(f"{len(bare)} objectives have no question")
+
+    unweighted = [o for o in board["objectives"] if not o["domain_weight"]]
+    if unweighted:
+        problems.append(
+            f"{len(unweighted)} objectives carry no weighting, so their share of the "
+            "exam is unknown and the board cannot be scored against it")
+
+    for q in board["quests"]:
+        if q["span_end"] <= q["span_start"]:
+            problems.append("a question has no usable span in the guide")
+            break
+
+    state["audit"] = problems
+    return state
+
+
+def build():
+    g = StateGraph(PathState)
+    for name, fn in (("read", read), ("domains", domains), ("objectives", objectives),
+                     ("quests", quests), ("ground", ground), ("attest", attest),
+                     ("commit", commit), ("audit", audit)):
+        g.add_node(name, fn)
+    g.add_edge(START, "read")
+    g.add_conditional_edges("read", lambda s: "domains" if s.get("passages") else "audit",
+                            {"domains": "domains", "audit": "audit"})
+    g.add_conditional_edges("domains", lambda s: "objectives" if s.get("domains") else "audit",
+                            {"objectives": "objectives", "audit": "audit"})
+    g.add_conditional_edges("objectives", lambda s: "quests" if s.get("objectives") else "audit",
+                            {"quests": "quests", "audit": "audit"})
+    g.add_edge("quests", "ground")
+    g.add_edge("ground", "attest")
+    g.add_edge("attest", "commit")
+    g.add_edge("commit", "audit")
+    g.add_edge("audit", END)
+    return g.compile()
+
+
+PATHWAY = build()
+
+
+async def build_for(scope: str, doc_id: str, title: str = "", on_progress=None) -> dict:
+    """Turn an uploaded exam guide into a pathway.
+
+    Slow on purpose: several model calls per objective, each of them a check
+    rather than a generation. It runs in the background and reports as it goes.
+    """
+    if on_progress:
+        on_progress({"state": "reading the guide", "doc_id": doc_id})
+    final = await PATHWAY.ainvoke(
+        {"scope": scope, "doc_id": doc_id, "title": title,
+         "job_id": uuid.uuid4().hex}, {"recursion_limit": 30})
+    result = {
+        "pathway_id": final.get("pathway_id", ""), "doc_id": doc_id,
+        **(final.get("counts") or {}),
+        "audit": final.get("audit", []), "detail": final.get("detail", ""),
+    }
+    if on_progress:
+        on_progress({"state": "done", **result})
+    return result

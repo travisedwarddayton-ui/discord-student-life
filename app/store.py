@@ -170,6 +170,71 @@ KG_RUNS = pa.schema([
     ("extracted_at", pa.string()),
 ])
 
+# --- the certification pathway ----------------------------------------------
+# Every row below carries the passage it was read out of. A pathway that cannot
+# point at the guide is not a pathway, it is a guess with a progress bar.
+
+PATHWAY = pa.schema([
+    ("pathway_id", pa.string()),
+    ("scope", pa.string()),
+    ("source_doc_id", pa.string()),   # the uploaded exam guide, and only that
+    ("title", pa.string()),
+    ("created_at", pa.string()),
+])
+
+OBJECTIVES = pa.schema([
+    ("objective_id", pa.string()),
+    ("pathway_id", pa.string()),
+    ("scope", pa.string()),
+    ("domain", pa.string()),
+    ("domain_weight", pa.float32()),  # as the guide states it, not as we assume
+    ("title", pa.string()),
+    ("detail", pa.string()),
+    ("ordinal", pa.int64()),
+    ("chunk_id", pa.string()),        # where in the guide it was read
+    ("span_start", pa.int64()),
+    ("span_end", pa.int64()),
+    ("created_at", pa.string()),
+])
+
+QUESTS = pa.schema([
+    ("quest_id", pa.string()),
+    ("objective_id", pa.string()),
+    ("pathway_id", pa.string()),
+    ("scope", pa.string()),
+    ("kind", pa.string()),            # recall | apply | discriminate
+    ("prompt", pa.string()),
+    ("answer", pa.string()),
+    ("distractors", pa.string()),     # json array, plausible and wrong
+    ("why", pa.string()),             # the explanation, from the guide
+    ("chunk_id", pa.string()),        # the passage that makes it true
+    ("span_start", pa.int64()),
+    ("span_end", pa.int64()),
+    ("created_at", pa.string()),
+])
+
+QUEST_RUNS = pa.schema([
+    ("run_id", pa.string()),
+    ("quest_id", pa.string()),
+    ("scope", pa.string()),
+    ("member_id", pa.string()),
+    ("chosen", pa.string()),
+    ("correct", pa.bool_()),
+    ("seconds", pa.float32()),        # how long they took, which is the signal
+    ("answered_at", pa.string()),
+])
+
+ATTENTION = pa.schema([
+    ("scope", pa.string()),
+    ("member_id", pa.string()),
+    ("doc_id", pa.string()),
+    ("chunk_id", pa.string()),
+    ("session", pa.string()),         # one Activity launch
+    ("seconds", pa.float32()),
+    ("first_seen", pa.string()),
+    ("last_seen", pa.string()),
+])
+
 CATALOG = pa.schema([
     ("entity", pa.string()), ("layer", pa.string()), ("status", pa.string()),
     ("implemented_by", pa.string()), ("grain", pa.string()), ("role", pa.string()),
@@ -188,6 +253,11 @@ _SCHEMAS = {
     config.T_NODES: NODES,
     config.T_EDGES: EDGES,
     config.T_KG_RUNS: KG_RUNS,
+    config.T_PATHWAY: PATHWAY,
+    config.T_OBJECTIVES: OBJECTIVES,
+    config.T_QUESTS: QUESTS,
+    config.T_QUEST_RUNS: QUEST_RUNS,
+    config.T_ATTENTION: ATTENTION,
 }
 
 _db = None
@@ -203,10 +273,22 @@ def db():
 
 
 def table(name: str):
+    """Open, creating on first use.
+
+    Ask forgiveness rather than permission: the listing this used to check can
+    be stale, and two callers reaching a new table at once both saw it missing
+    and both tried to create it. Opening first also makes the common path one
+    call instead of two.
+    """
     conn = db()
-    if name not in conn.table_names():
-        conn.create_table(name, schema=_SCHEMAS[name])
-    return conn.open_table(name)
+    try:
+        return conn.open_table(name)
+    except Exception:
+        try:
+            conn.create_table(name, schema=_SCHEMAS[name])
+        except Exception:
+            pass                    # someone else created it between the two
+        return conn.open_table(name)
 
 
 def _escape(value: str) -> str:
@@ -607,6 +689,107 @@ def drop_graph(scope: str, doc_id: str) -> None:
         f"scope = '{_escape(scope)}' AND doc_id = '{_escape(doc_id)}'")
 
 
+# --- the certification pathway ----------------------------------------------
+
+def upsert_pathway(row: dict) -> None:
+    t = table(config.T_PATHWAY)
+    t.delete(f"pathway_id = '{_escape(row['pathway_id'])}'")
+    t.add([row])
+
+
+def _replace(name: str, key: str, rows: list[dict]) -> None:
+    if not rows:
+        return
+    t = table(name)
+    ids = ", ".join(f"'{_escape(r[key])}'" for r in rows)
+    t.delete(f"{key} IN ({ids})")
+    t.add(rows)
+
+
+def upsert_objectives(rows: list[dict]) -> None:
+    _replace(config.T_OBJECTIVES, "objective_id", rows)
+
+
+def upsert_quests(rows: list[dict]) -> None:
+    _replace(config.T_QUESTS, "quest_id", rows)
+
+
+def drop_pathway(scope: str, pathway_id: str) -> None:
+    """Re-reading a guide corrects the board rather than laying a second one on
+    top of it. Attempts survive: a student's history is theirs, not the
+    pathway's."""
+    scope = _require(scope)
+    where = f"scope = '{_escape(scope)}' AND pathway_id = '{_escape(pathway_id)}'"
+    for name in (config.T_OBJECTIVES, config.T_QUESTS):
+        table(name).delete(where)
+
+
+def pathway(scope: str, pathway_id: str = "") -> dict:
+    """The board: what the guide says, and what can be asked about it."""
+    scope = _require(scope)
+    where = f"scope = '{_escape(scope)}'"
+    if pathway_id:
+        where += f" AND pathway_id = '{_escape(pathway_id)}'"
+    objectives = table(config.T_OBJECTIVES).search().where(where).limit(4000).to_list()
+    quests = table(config.T_QUESTS).search().where(where).limit(8000).to_list()
+    objectives.sort(key=lambda o: (-float(o.get("domain_weight") or 0),
+                                   o.get("domain") or "", int(o.get("ordinal") or 0)))
+    return {"objectives": objectives, "quests": quests}
+
+
+def quest_attempts(scope: str, member_id: str = "") -> list[dict]:
+    scope = _require(scope)
+    where = f"scope = '{_escape(scope)}'"
+    if member_id:
+        where += f" AND member_id = '{_escape(member_id)}'"
+    return table(config.T_QUEST_RUNS).search().where(where).limit(20000).to_list()
+
+
+def record_attempt(row: dict) -> None:
+    table(config.T_QUEST_RUNS).add([row])
+
+
+# --- attention ---------------------------------------------------------------
+
+def record_attention(rows: list[dict]) -> None:
+    """Accumulate time on a passage, per member per session.
+
+    Kept at the grain of one passage rather than one document, because a
+    document tells you someone opened it and a passage tells you where they
+    stopped.
+    """
+    if not rows:
+        return
+    t = table(config.T_ATTENTION)
+    keys = ", ".join(
+        f"'{_escape(r['member_id'])}|{_escape(r['chunk_id'])}|{_escape(r['session'])}'"
+        for r in rows)
+    existing = {
+        f"{r['member_id']}|{r['chunk_id']}|{r['session']}": r
+        for r in t.search().where(
+            f"member_id || '|' || chunk_id || '|' || session IN ({keys})"
+        ).limit(len(rows) * 2).to_list()
+    } if rows else {}
+    merged = []
+    for r in rows:
+        prior = existing.get(f"{r['member_id']}|{r['chunk_id']}|{r['session']}")
+        if prior:
+            r = {**r, "seconds": float(prior["seconds"]) + float(r["seconds"]),
+                 "first_seen": prior["first_seen"]}
+        merged.append(r)
+    if existing:
+        t.delete(f"member_id || '|' || chunk_id || '|' || session IN ({keys})")
+    t.add(merged)
+
+
+def attention(scope: str, member_id: str = "") -> list[dict]:
+    scope = _require(scope)
+    where = f"scope = '{_escape(scope)}'"
+    if member_id:
+        where += f" AND member_id = '{_escape(member_id)}'"
+    return table(config.T_ATTENTION).search().where(where).limit(50000).to_list()
+
+
 # --- catalog -----------------------------------------------------------------
 
 _CATALOG_ROWS = [
@@ -648,7 +831,9 @@ def refresh_catalog() -> None:
     counts = {}
     conn = db()
     for name in (config.T_DOCUMENTS, config.T_CHUNKS, config.T_JOBS, config.T_POSTS,
-                 config.T_NODES, config.T_EDGES, config.T_KG_RUNS):
+                 config.T_NODES, config.T_EDGES, config.T_KG_RUNS,
+                 config.T_OBJECTIVES, config.T_QUESTS, config.T_QUEST_RUNS,
+                 config.T_ATTENTION):
         counts[name] = table(name).count_rows() if name in conn.table_names() else 0
     t = table(config.T_CATALOG)
     t.delete("entity IS NOT NULL")
