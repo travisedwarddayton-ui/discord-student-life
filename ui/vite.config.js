@@ -14,6 +14,11 @@ export default defineConfig({
       // panel; the classroom is the shared room. They share the SDK, so vite
       // hoists it into a chunk both import rather than shipping it twice.
       entry: {
+        // entry.js runs on the Activity's launch URL and is the only place the
+        // Discord SDK can complete its handshake. bundle.js is the personal
+        // upload-and-ask overlay. classroom.js is the room, and carries no SDK
+        // at all because entry.js already left it a session.
+        entry: resolve(import.meta.dirname, 'src/entry.js'),
         bundle: resolve(import.meta.dirname, 'src/main.js'),
         classroom: resolve(import.meta.dirname, 'src/classroom.js'),
       },

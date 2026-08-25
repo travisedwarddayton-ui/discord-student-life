@@ -2,8 +2,8 @@
 
 A class is not a thing in code. It is a row. `Classroom` is instantiated once
 per live session and holds the state that exists only while people are in the
-room together: who is present, what is on the stage, whose camera is on, and
-what the class is saying about the work in front of it.
+room together: who is present, what is on the stage, and what the class is
+saying about the work in front of it.
 
 Nothing in this module knows the name of a course. A course arrives as a
 `course_id` string and as documents in the store. That is the whole trick: one
@@ -15,8 +15,8 @@ Two lifetimes, kept apart on purpose:
   * **Durable** state goes to the lakehouse through `store.py`. Uploaded
     material, and what the class wrote about it, outlive the session.
   * **Session** state lives here, in memory, and is allowed to die when the
-    last person leaves. A camera frame, a page cursor and a raised hand are
-    worth nothing tomorrow.
+    last person leaves. A page cursor and a raised hand are worth nothing
+    tomorrow.
 """
 from __future__ import annotations
 
@@ -26,12 +26,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-# Control events must arrive. Frames are allowed to be dropped, because a
-# subscriber that cannot keep up with video would otherwise stall the room for
-# everyone. The queue is sized for a short burst, not for buffering a stream.
+# Control events must arrive. The queue is sized for a short burst rather than
+# for buffering, and a subscriber that falls this far behind is one that has
+# stopped reading.
 QUEUE_LIMIT = 64
-# A tile goes stale rather than freezing on a face that left ten minutes ago.
-CAMERA_STALE_SECONDS = 12.0
 
 
 @dataclass(frozen=True)
@@ -46,16 +44,13 @@ class Member:
 class Presence:
     member: Member
     joined_at: float
-    camera: bool = False
     hand: bool = False
-    last_frame_at: float = 0.0
     connections: int = 0
 
     def public(self) -> dict:
-        fresh = self.camera and (time.monotonic() - self.last_frame_at) < CAMERA_STALE_SECONDS
         return {
-            "id": self.member.id, "name": self.member.name, "avatar": self.member.avatar,
-            "camera": bool(fresh), "hand": self.hand,
+            "id": self.member.id, "name": self.member.name,
+            "avatar": self.member.avatar, "hand": self.hand,
         }
 
 
@@ -78,24 +73,40 @@ class Stage:
 
 
 class Subscriber:
-    """One connected client. Owns a bounded queue and its own drop policy."""
+    """One connected client. Owns a bounded queue and its own drop policy.
+
+    The queue belongs to the loop that created it. Publishing is not always on
+    that loop: another socket's handler, or one day a background job writing a
+    digest, may be the one fanning out. An `asyncio.Queue` fed from a foreign
+    loop accepts the item and never wakes the waiter, so the event is not lost
+    loudly, it is lost silently until something else happens to wake the queue.
+    Binding the loop here is what makes the fan-out mean what it says.
+    """
 
     def __init__(self, member_id: str):
         self.member_id = member_id
+        self.loop = asyncio.get_event_loop()
         self.queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=QUEUE_LIMIT)
         self.dropped = 0
 
     def send(self, event: dict) -> None:
         try:
+            here = asyncio.get_running_loop()
+        except RuntimeError:
+            here = None
+        if here is self.loop:
+            self._put(event)
+        else:
+            self.loop.call_soon_threadsafe(self._put, event)
+
+    def _put(self, event: dict) -> None:
+        try:
             self.queue.put_nowait(event)
         except asyncio.QueueFull:
-            # Shed video before control. Losing a frame is invisible; losing a
-            # page turn desynchronises the room.
-            if event.get("event") == "frame":
-                self.dropped += 1
-                return
+            # Drop the oldest rather than the newest: a client this far behind
+            # is better served by the current state than by the backlog.
             try:
-                self.queue.get_nowait()      # make room by dropping the oldest
+                self.queue.get_nowait()
                 self.queue.put_nowait(event)
             except (asyncio.QueueEmpty, asyncio.QueueFull):
                 self.dropped += 1
@@ -209,25 +220,6 @@ class Classroom:
             return
         seat.hand = bool(raised)
         self.publish("roster", roster=self.roster(), leader=self.leader_id)
-
-    def set_camera(self, member_id: str, on: bool) -> None:
-        seat = self.presence.get(member_id)
-        if seat is None:
-            return
-        seat.camera = bool(on)
-        if not on:
-            seat.last_frame_at = 0.0
-        self.publish("roster", roster=self.roster(), leader=self.leader_id)
-
-    def relay_frame(self, member_id: str, data_url: str) -> None:
-        """A face, from the companion capture page. Frames are relayed and never
-        stored: this room is the only place they exist."""
-        seat = self.presence.get(member_id)
-        if seat is None:
-            return
-        seat.camera = True
-        seat.last_frame_at = time.monotonic()
-        self.publish("frame", exclude=member_id, member_id=member_id, data=data_url)
 
     # --- snapshot ------------------------------------------------------------
 

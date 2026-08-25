@@ -55,12 +55,6 @@ h2 {
   border: 2px solid transparent;
 }
 .tile.leader { border-color: var(--accent); }
-.tile .cam {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  object-fit: cover; display: none;
-}
-.tile.live .cam { display: block; }
-.tile.live .avatar { display: none; }
 .avatar { width: 44px; height: 44px; border-radius: 50%; }
 .avatar.initials {
   display: grid; place-items: center; background: var(--accent);
@@ -149,26 +143,6 @@ button:disabled { opacity: .4; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); }
 #handBtn.on { border-color: var(--warn); color: var(--warn); }
 .audio-note { font-size: .74rem; }
-
-/* --- camera sheet --------------------------------------------------------- */
-
-#camPanel {
-  position: fixed; inset: 0; background: #000a; display: grid; place-items: center;
-  padding: 1rem; z-index: 10;
-}
-#camPanel[hidden] { display: none; }
-.sheet {
-  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-  padding: 1.2rem; max-width: 380px; display: grid; gap: .7rem; justify-items: center;
-  text-align: center;
-}
-.sheet h2 { margin: 0; }
-.sheet code {
-  font-size: .68rem; word-break: break-all; color: var(--dim);
-  background: var(--sunk); padding: .35rem .5rem; border-radius: 6px;
-}
-#camQr { background: #fff; padding: 6px; border-radius: 8px; }
-.row { display: flex; gap: .5rem; }
 
 @media (max-width: 760px) {
   #room {

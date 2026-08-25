@@ -9,11 +9,9 @@ tenant, so a crafted request cannot read another student's material.
 from __future__ import annotations
 
 import pathlib
-import subprocess
 
 import httpx
-from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException, Request,
-                     Response, UploadFile)
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -184,43 +182,10 @@ async def job(job_id: str):
     return row
 
 
-if config.ACTIVITY_ROOT == "classroom":
-    @app.get("/")
-    async def activity_root():
-        """The room is the Activity. Registered before the proxy mount, which
-        is a catch-all and would otherwise take this path."""
-        return FileResponse(STATIC / "classroom.html")
-
-
 @app.get("/acc/classroom")
 async def classroom_page():
     """The room: faces, a stage, and the class working on the same thing."""
     return FileResponse(STATIC / "classroom.html")
-
-
-@app.get("/acc/api/qr/{token}")
-async def qr(token: str, request: Request):
-    """A QR for a capture link we issued. Deliberately not a general QR
-    service: it will only encode a token that exists, so the endpoint cannot be
-    used to put an arbitrary URL behind our origin."""
-    entry = realtime.pair_entry(token)
-    if entry is None:
-        raise HTTPException(404, "unknown or expired capture link")
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
-    scheme = "http" if host.startswith(("localhost", "127.0.0.1")) else "https"
-    png = subprocess.run(
-        ["qrencode", "-t", "PNG", "-m", "1", "-s", "6", "-o", "-",
-         f"{scheme}://{host}/acc/capture/{token}"],
-        stdout=subprocess.PIPE, timeout=10,
-    ).stdout
-    return Response(content=png, media_type="image/png")
-
-
-@app.get("/acc/capture/{token}")
-async def capture_page(token: str):
-    """The companion camera, served to a normal browser rather than the iframe,
-    because the iframe is not granted camera by Permissions Policy."""
-    return FileResponse(STATIC / "capture.html")
 
 
 @app.get("/acc/overlay")

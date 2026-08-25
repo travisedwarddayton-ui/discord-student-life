@@ -19,10 +19,16 @@ application is untouched and its own deployment keeps working unchanged.
   3. **Frame headers.** Any X-Frame-Options in the chain blanks the iframe with
      no console error.
 
-It also injects one thing that is ours rather than a repair: a way into the
-classroom. The upstream app has no idea the classroom exists and should not
-have to; a single anchor is the whole integration surface between the app we
-proxy and the room we run.
+It also injects two things that are ours rather than repairs, and they are the
+whole integration surface between the app we proxy and the room we run:
+
+  * `entry.js`, which completes the Discord handshake. This has to happen on
+    the page Discord launched, because the SDK reads frame_id and instance_id
+    out of the launch URL's query string. It leaves the result in
+    sessionStorage for the classroom to pick up.
+  * one anchor into the room.
+
+The upstream app has no idea either exists, and should not have to.
 """
 from __future__ import annotations
 
@@ -46,17 +52,8 @@ _FONT_TAG = re.compile(
 
 # The only markup this module adds rather than repairs. Kept to one element so
 # the proxied app stays recognisably itself.
-_ENTER_ROOM = """<a href="/acc/classroom" id="acc-enter-room">Enter classroom</a>
-<script>
-// Carry Discord's launch query string across the navigation. The Embedded App
-// SDK reads frame_id and instance_id out of location.search, so a plain link
-// to another path leaves the next page unable to talk to Discord at all, and
-// it fails by hanging rather than by erroring.
-(() => {
-  const a = document.getElementById('acc-enter-room');
-  if (a && location.search) a.href = '/acc/classroom' + location.search;
-})();
-</script>
+_ENTER_ROOM = """<script type="module" src="/acc-static/entry.js"></script>
+<a href="/acc/classroom" id="acc-enter-room">Enter classroom</a>
 <style>
 #acc-enter-room {
   position: fixed; right: 18px; bottom: 18px; z-index: 2147483000;

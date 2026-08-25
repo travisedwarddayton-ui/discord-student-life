@@ -13,11 +13,17 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import time
 
 import lancedb
 import pyarrow as pa
 
 from . import config
+
+
+# Two students posting into the same discussion at the same instant is the
+# expected case, not the rare one.
+POST_WRITE_ATTEMPTS = 5
 
 
 class TenantRequired(Exception):
@@ -338,10 +344,24 @@ def unfiled_documents(tenant_id: str) -> list[dict]:
 
 def add_post(row: dict) -> None:
     """Append only. A post is a thing someone said, so it is never rewritten by
-    a later one the way a derived row is."""
+    a later one the way a derived row is.
+
+    Retried because a classroom is the one place in this service where two
+    writes to the same table land at the same moment: two students typing into
+    the same discussion. A lost commit race here would silently drop what
+    someone said.
+    """
     if not row.get("classroom_id"):
         raise TenantRequired("a post must belong to a classroom")
-    table(config.T_POSTS).add([row])
+    last = None
+    for attempt in range(POST_WRITE_ATTEMPTS):
+        try:
+            table(config.T_POSTS).add([row])
+            return
+        except Exception as exc:            # lancedb raises several commit errors
+            last = exc
+            time.sleep(0.05 * (attempt + 1))
+    raise last
 
 
 def list_posts(classroom_id: str, anchor_kind: str = "", anchor_id: str = "") -> list[dict]:

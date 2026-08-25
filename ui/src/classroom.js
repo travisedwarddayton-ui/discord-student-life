@@ -1,5 +1,3 @@
-import { DiscordSDK } from '@discord/embedded-app-sdk'
-
 // Inside the iframe every request carries the /.proxy prefix, which Discord
 // strips before it reaches the service. Outside Discord it must be absent, so
 // the same bundle runs in a plain browser for local testing.
@@ -12,7 +10,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
 const state = {
   token: null, me: null, classroomId: null, courseId: '',
   leader: '', mode: 'follow', stage: { kind: 'idle' }, roster: [],
-  seq: 0, ws: null, localPage: null, frames: new Map(),
+  seq: 0, ws: null, localPage: null,
 }
 
 const isLeader = () => state.me && state.me === state.leader
@@ -23,28 +21,19 @@ const shownPage = () =>
 
 // --- connect -----------------------------------------------------------------
 
-async function connect() {
-  const cfg = await (await fetch(api('/acc/api/config'))).json()
-  if (!cfg.client_id) throw new Error('DISCORD_CLIENT_ID is not set on the server')
-
-  const sdk = new DiscordSDK(cfg.client_id)
-  await sdk.ready()
-  const { code } = await sdk.commands.authorize({
-    client_id: cfg.client_id, response_type: 'code', state: '', prompt: 'none',
-    scope: ['identify'],
-  })
-  const { access_token } = await (await fetch(api('/acc/api/token'), {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code }),
-  })).json()
-  state.token = access_token
-  await sdk.commands.authenticate({ access_token })
-
-  // The class is the channel. instance_id changes on every launch and could
-  // never identify the class itself.
-  state.classroomId = `${sdk.guildId || 'dm'}:${sdk.channelId}`
-  window.__sdk = sdk
-  return sdk
+// The Discord handshake happened once at the launch URL, in entry.js, because
+// that is the only page the SDK can talk from. This page just picks up what it
+// left. No SDK here at all, which is also why the bundle is small.
+function session() {
+  const raw = sessionStorage.getItem('acc.session')
+  if (!raw) {
+    throw new Error(
+      'No Discord session in this tab. Open the classroom from the course ' +
+      'pages inside the Activity rather than by its address.')
+  }
+  const s = JSON.parse(raw)
+  state.token = s.token
+  state.classroomId = s.classroomId
 }
 
 function openSocket() {
@@ -82,14 +71,10 @@ function onEvent(m) {
       renderBar(); loadStage(); break
     case 'mode':
       state.mode = m.mode; state.stage = m.stage; renderBar(); break
-    case 'frame':
-      state.frames.set(m.member_id, m.data); paintFrame(m.member_id, m.data); break
     case 'post':
       appendPost(m.post); break
     case 'posts':
       renderPosts(m.posts); break
-    case 'pair':
-      showCameraPanel(m.url, m.token); break
   }
 }
 
@@ -98,8 +83,7 @@ function onEvent(m) {
 function renderRoster() {
   const grid = $('faces')
   grid.innerHTML = state.roster.map((p) => `
-    <figure class="tile ${p.camera ? 'live' : ''} ${p.id === state.leader ? 'leader' : ''}" data-id="${esc(p.id)}">
-      <img class="cam" alt="">
+    <figure class="tile ${p.id === state.leader ? 'leader' : ''}" data-id="${esc(p.id)}">
       ${p.avatar ? `<img class="avatar" src="${esc(p.avatar)}" alt="">`
                  : `<div class="avatar initials">${esc((p.name || '?')[0].toUpperCase())}</div>`}
       <figcaption>
@@ -108,14 +92,7 @@ function renderRoster() {
         ${p.id === state.leader ? '<span class="tag">presenting</span>' : ''}
       </figcaption>
     </figure>`).join('')
-  // Repaint any face we already hold, so a roster update does not blank the room.
-  for (const [id, data] of state.frames) paintFrame(id, data)
   $('count').textContent = `${state.roster.length} in the room`
-}
-
-function paintFrame(memberId, dataUrl) {
-  const img = document.querySelector(`.tile[data-id="${CSS.escape(memberId)}"] .cam`)
-  if (img) { img.src = dataUrl; img.closest('.tile').classList.add('live') }
 }
 
 // --- the stage ---------------------------------------------------------------
@@ -201,18 +178,6 @@ async function upload(file) {
   await loadShelf()
 }
 
-// --- camera ------------------------------------------------------------------
-
-function showCameraPanel(url, token) {
-  $('camUrl').textContent = url
-  $('camQr').src = api(`/acc/api/qr/${token}`)
-  $('camPanel').hidden = false
-  $('camOpen').onclick = () => {
-    if (window.__sdk) window.__sdk.commands.openExternalLink({ url })
-    else window.open(url, '_blank')
-  }
-}
-
 // --- chrome ------------------------------------------------------------------
 
 const setStatus = (t) => { $('status').textContent = t }
@@ -235,8 +200,6 @@ function wire() {
     const on = !e.currentTarget.classList.toggle('on') === false
     send({ intent: 'hand', raised: on })
   }
-  $('camBtn').onclick = () => send({ intent: 'pair' })
-  $('camClose').onclick = () => { $('camPanel').hidden = true }
 
   $('shelf').onclick = (e) => {
     const b = e.target.closest('.doc')
@@ -269,7 +232,7 @@ function wire() {
 async function boot() {
   try {
     wire()
-    await connect()
+    session()
     openSocket()
     document.body.classList.remove('booting')
   } catch (err) {

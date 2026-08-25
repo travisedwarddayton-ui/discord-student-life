@@ -10,6 +10,7 @@ sockets, the sequence numbers and the lakehouse writes are the shipping ones.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import sys
 
@@ -17,7 +18,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1]))
 
-from app import api, classroom, config, identity, realtime, store  # noqa: E402
+from app import api, classroom, config, identity, store  # noqa: E402
 
 ROOM = "test-guild:test-channel"
 PEOPLE = {
@@ -49,6 +50,20 @@ def check(label: str, condition: bool, detail: str = "") -> None:
         print(f"  FAIL  {label} {detail}")
 
 
+_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+READ_TIMEOUT = 15.0
+
+
+def recv(ws):
+    """Read with a deadline. TestClient's receive blocks forever, so a missing
+    event would hang the run instead of failing it, and a hung test reports
+    nothing at all."""
+    try:
+        return json.loads(_POOL.submit(ws.receive_text).result(timeout=READ_TIMEOUT))
+    except concurrent.futures.TimeoutError:
+        return {"event": "__timeout__"}
+
+
 def drain(ws, event: str, until=None, limit: int = 12) -> dict | None:
     """Read until the named event satisfies `until`.
 
@@ -58,7 +73,9 @@ def drain(ws, event: str, until=None, limit: int = 12) -> dict | None:
     this from asserting against stale traffic.
     """
     for _ in range(limit):
-        msg = json.loads(ws.receive_text())
+        msg = recv(ws)
+        if msg.get("event") == "__timeout__":
+            return None
         if msg.get("event") == event and (until is None or until(msg)):
             return msg
     return None
@@ -70,7 +87,9 @@ def collect(ws, event: str, count: int, limit: int = 16) -> list[dict]:
     promised."""
     out = []
     for _ in range(limit):
-        msg = json.loads(ws.receive_text())
+        msg = recv(ws)
+        if msg.get("event") == "__timeout__":
+            break
         if msg.get("event") == event:
             out.append(msg)
             if len(out) == count:
@@ -137,31 +156,6 @@ def main() -> int:
             check("both posts are durable, not just relayed", len(saved) == 2, len(saved))
             check("posts keep who said them",
                   {p["member_name"] for p in saved} == {"Ada", "Alan"})
-
-            # --- the camera --------------------------------------------------
-            ada.send_text(json.dumps({"intent": "pair"}))
-            pair = drain(ada, "pair")
-            check("a capture link is issued for the seat", pair is not None and pair["token"])
-            check("the link is absolute, so a phone can reach it",
-                  pair is not None and pair["url"].startswith("http"), pair)
-
-            token = pair["token"]
-            with client.websocket_connect(f"/acc/ws/capture/{token}") as cam:
-                frame = "data:image/jpeg;base64,/9j/TEST"
-                cam.send_text(frame)
-                relayed = drain(alan, "frame")
-                check("a face relays from the companion into the room",
-                      relayed is not None and relayed["member_id"] == "1001"
-                      and relayed["data"] == frame, relayed)
-
-            spent = False
-            try:
-                with client.websocket_connect(f"/acc/ws/capture/{token}") as again:
-                    again.send_text("data:image/jpeg;base64,SECOND")
-                    again.receive_text()
-            except Exception:
-                spent = True
-            check("a capture link is single use", spent)
 
             # --- sequencing ---------------------------------------------------
             room = classroom.Classroom.get(ROOM)

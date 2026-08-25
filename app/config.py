@@ -92,14 +92,6 @@ UPSTREAM_APP = os.environ.get("ACC_UPSTREAM_APP", "http://localhost:8091")
 # A class is a channel. The Discord instance_id changes on every launch, so it
 # identifies a session and can never identify the class itself.
 CLASSROOM_PREFIX = "classroom"
-# What the Activity opens into. The Embedded App SDK reads frame_id and
-# instance_id out of the launch URL's query string, and a document navigation
-# inside the iframe drops them, after which the SDK never completes its
-# handshake and the page hangs with no error. So whichever surface needs the
-# SDK has to BE the launch URL rather than a link away from it.
-#   app       the proxied course UI, with a link into the room
-#   classroom the room itself
-ACTIVITY_ROOT = os.environ.get("ACC_ACTIVITY_ROOT", "app")
 # A companion capture link is worth exactly one camera, for a short window.
 PAIR_TTL_SECONDS = int(os.environ.get("ACC_PAIR_TTL", "300"))
 # Frames are relayed, never stored. The cap is what stops a client from using
