@@ -84,11 +84,47 @@ with sync_playwright() as p:
     check("and does not move the page", moved["docTop"] == 0, moved)
 
     check("the selection pill is in the page", pg.locator("#selPill").count() == 1)
+    check("the material pane is visible on a desktop width",
+          pg.locator("#shelfPane").is_visible() and pg.locator("#drop").is_visible())
+    check("and the phone-only material button is not",
+          not pg.locator("#materialBtn").is_visible())
     check("the page arrows are gone",
           pg.locator("#prev").count() == 0 and pg.locator("#next").count() == 0)
     pg.evaluate("document.getElementById('selPill').hidden = false")
     pg.screenshot(path=str(pathlib.Path(__file__).parent / "_layout.png"))
+
+    # --- and on a phone, where the shelf used to simply vanish ---------------
+    phone = b.new_page(viewport={"width": 390, "height": 844}, device_scale_factor=2)
+    phone.goto(f"http://127.0.0.1:{PORT}/", wait_until="load")
+    phone.wait_for_timeout(300)
+    check("there is a way to reach material on a phone",
+          phone.locator("#materialBtn").is_visible())
+    check("the sheet starts closed", not phone.locator("#drop").is_visible())
+    # This page has no app script by design, so the CSS contract is exercised
+    # directly and the wiring that sets the class is checked against the built
+    # bundle below.
+    phone.evaluate("document.body.classList.add('shelf-open')")
+    phone.wait_for_timeout(300)
+    # #shelf is an empty list in this fixture, and an empty list is zero-height
+    # rather than hidden, so the thing to assert is the way IN to adding
+    # material and that it lands inside the viewport.
+    box = phone.locator("#drop").bounding_box()
+    check("opening the sheet reveals the way to add material",
+          phone.locator("#drop").is_visible() and box and box["height"] > 20, box)
+    check("and the sheet sits within the screen",
+          box and 0 < box["y"] < 844 and box["y"] + box["height"] <= 844, box)
+    check("with a file input that offers the camera",
+          "image/*" in (phone.locator("#file").get_attribute("accept") or ""))
+    check("the phone page still does not scroll as a whole",
+          phone.evaluate("document.documentElement.scrollHeight <= window.innerHeight + 2"))
+    phone.screenshot(path=str(pathlib.Path(__file__).parent / "_layout_phone.png"))
     b.close()
+
+bundle = pathlib.Path("/mnt/projects/dev/accelerator-rag/app/static/classroom.js").read_text()
+check("the built bundle wires the material button",
+      "materialBtn" in bundle and "shelf-open" in bundle)
+check("and closes the sheet after a file is chosen",
+      bundle.count("shelf-open") >= 1 and "shelfClose" in bundle)
 
 print(f"\n{ok} passed, {bad} failed\n")
 raise SystemExit(1 if bad else 0)

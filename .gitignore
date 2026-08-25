@@ -5,3 +5,4 @@ __pycache__/
 ui/node_modules/
 tests/_camera_page.png
 tests/_layout.png
+tests/_layout_phone.png

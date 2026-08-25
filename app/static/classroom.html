@@ -21,13 +21,13 @@
     <section id="faces" aria-label="People in the room"></section>
 
     <aside id="shelfPane">
-      <h2>Material</h2>
+      <h2>Material <button id="shelfClose" title="Close">✕</button></h2>
       <div id="drop">
-        <strong>Drop a reading</strong>
-        <span>pdf, docx, html, txt, or a photo of a page</span>
+        <strong>Add a reading</strong>
+        <span>drop a file, or tap to choose one or photograph a page</span>
       </div>
       <input id="file" type="file" hidden
-             accept=".pdf,.docx,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.heic,.heif,.tif,.tiff">
+             accept="image/*,.pdf,.docx,.txt,.md,.html,.htm,.heic,.heif">
       <ul id="shelf"></ul>
     </aside>
 
@@ -48,6 +48,7 @@
     </aside>
 
     <footer id="bar">
+      <button id="materialBtn">＋ Material</button>
       <button id="handBtn">✋ Raise hand</button>
       <span class="spacer"></span>
       <button id="modeBtn" hidden>Following presenter</button>

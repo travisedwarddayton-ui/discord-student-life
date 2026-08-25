@@ -455,12 +455,19 @@ function wire() {
   $('shelf').onclick = (e) => {
     const b = e.target.closest('.doc')
     if (!b) return
+    shelf(false)          // picking something on a phone should get out of the way
     openDocument(b.dataset.doc, b.dataset.name)
   }
 
+  const shelf = (open) => document.body.classList.toggle('shelf-open', open)
+  $('materialBtn').onclick = () => shelf(!document.body.classList.contains('shelf-open'))
+  $('shelfClose').onclick = () => shelf(false)
+
   const drop = $('drop')
   drop.onclick = () => $('file').click()
-  $('file').onchange = (e) => e.target.files[0] && upload(e.target.files[0])
+  $('file').onchange = (e) => {
+    if (e.target.files[0]) { upload(e.target.files[0]); shelf(false) }
+  }
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over') }
   drop.ondragleave = () => drop.classList.remove('over')
   drop.ondrop = (e) => {

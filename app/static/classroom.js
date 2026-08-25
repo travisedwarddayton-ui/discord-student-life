@@ -322,14 +322,18 @@ function R() {
 			raised: !!e.currentTarget.classList.toggle("on")
 		});
 	}, i("shelf").onclick = (e) => {
-		let t = e.target.closest(".doc");
-		t && m(t.dataset.doc, t.dataset.name);
+		let n = e.target.closest(".doc");
+		n && (t(!1), m(n.dataset.doc, n.dataset.name));
 	};
-	let t = i("drop");
-	t.onclick = () => i("file").click(), i("file").onchange = (e) => e.target.files[0] && P(e.target.files[0]), t.ondragover = (e) => {
-		e.preventDefault(), t.classList.add("over");
-	}, t.ondragleave = () => t.classList.remove("over"), t.ondrop = (e) => {
-		e.preventDefault(), t.classList.remove("over"), e.dataTransfer.files[0] && P(e.dataTransfer.files[0]);
+	let t = (e) => document.body.classList.toggle("shelf-open", e);
+	i("materialBtn").onclick = () => t(!document.body.classList.contains("shelf-open")), i("shelfClose").onclick = () => t(!1);
+	let n = i("drop");
+	n.onclick = () => i("file").click(), i("file").onchange = (e) => {
+		e.target.files[0] && (P(e.target.files[0]), t(!1));
+	}, n.ondragover = (e) => {
+		e.preventDefault(), n.classList.add("over");
+	}, n.ondragleave = () => n.classList.remove("over"), n.ondrop = (e) => {
+		e.preventDefault(), n.classList.remove("over"), e.dataTransfer.files[0] && P(e.dataTransfer.files[0]);
 	}, i("say").onkeydown = (e) => {
 		if (e.key !== "Enter" || e.shiftKey) return;
 		e.preventDefault();
