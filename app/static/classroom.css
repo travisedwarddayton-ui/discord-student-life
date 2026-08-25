@@ -245,3 +245,37 @@ mark.sel {
   font-size: .78rem;
 }
 .post.pending .what { opacity: .7; }
+
+/* --- the pathway board ---------------------------------------------------- */
+
+.board { max-width: 60ch; margin: 0 auto; display: grid; gap: 1.1rem; }
+.board .lede { color: var(--dim); font-size: .82rem; margin: 0; }
+.dom { display: grid; gap: .3rem; }
+.dom .row { display: flex; align-items: baseline; gap: .5rem; font-size: .84rem; }
+.dom .nm { font-weight: 600; }
+.dom .wt { color: var(--dim); font-size: .74rem; margin-left: auto; }
+/* Two bars, same scale. The pale one is what the exam says this is worth; the
+   solid one is how far the room has got. Reading one against the other is the
+   whole point of building on a certification. */
+.bar { position: relative; height: 12px; border-radius: 6px; background: var(--sunk); overflow: hidden; }
+.bar .weight { position: absolute; inset: 0 auto 0 0; background: #ffffff14; }
+.bar .done { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+.dom .meta { font-size: .72rem; color: var(--dim); display: flex; gap: .8rem; }
+.warn { color: var(--warn); font-size: .76rem; }
+
+/* --- quests --------------------------------------------------------------- */
+
+.quest { max-width: 56ch; margin: 0 auto; display: grid; gap: .8rem; }
+.quest .where { font-size: .72rem; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
+.quest .ask { font-size: 1.05rem; line-height: 1.5; margin: 0; }
+.opts { display: grid; gap: .45rem; }
+.opt {
+  text-align: left; padding: .6rem .75rem; border-radius: 9px; font-size: .88rem;
+  background: var(--panel); border: 1px solid var(--line); color: inherit; cursor: pointer;
+}
+.opt:hover:not(:disabled) { border-color: var(--accent); }
+.opt.right { border-color: var(--ok); background: #3ba55d22; }
+.opt.wrong { border-color: var(--bad); background: #ed424522; }
+.verdict { font-size: .84rem; display: grid; gap: .35rem; }
+.verdict .why { color: var(--dim); }
+.verdict cite { color: var(--accent); font-style: normal; font-size: .76rem; cursor: pointer; }

@@ -18,7 +18,7 @@ from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import answer, classroom, config, extract, graph, identity, kgraph, realtime, store
+from . import answer, classroom, config, extract, graph, identity, kgraph, pathway, realtime, store
 
 STATIC = pathlib.Path(__file__).parent / "static"
 
@@ -208,6 +208,131 @@ async def knowledge_graph(classroom_id: str = "", doc_id: str = "",
 async def document(doc_id: str, classroom_id: str = "", tenant_id: str = Depends(tenant)):
     """A whole document for the stage to scroll through."""
     return store.document_text(scope_of(classroom_id, tenant_id), doc_id)
+
+
+@app.get("/acc/api/board")
+async def board(classroom_id: str = "", tenant_id: str = Depends(tenant),
+                member=Depends(member)):
+    """The pathway, with this member's progress and the room's attention on it.
+
+    Coverage is reported per domain against the weighting the guide itself
+    states, because the whole point of building on a certification is that the
+    target comes from outside rather than from us.
+    """
+    scope = scope_of(classroom_id, tenant_id)
+    board = store.pathway(scope)
+    attempts = store.quest_attempts(scope)
+    seen = store.attention(scope)
+
+    mine = {a["quest_id"] for a in attempts if a["member_id"] == member.id and a["correct"]}
+    tried = {a["quest_id"] for a in attempts if a["member_id"] == member.id}
+    seconds_by_chunk: dict[str, float] = {}
+    for row in seen:
+        seconds_by_chunk[row["chunk_id"]] = (
+            seconds_by_chunk.get(row["chunk_id"], 0.0) + float(row["seconds"]))
+
+    quests_by_objective: dict[str, list] = {}
+    for q in board["quests"]:
+        quests_by_objective.setdefault(q["objective_id"], []).append(q)
+
+    domains: dict[str, dict] = {}
+    for o in board["objectives"]:
+        d = domains.setdefault(o["domain"], {
+            "domain": o["domain"], "weight": float(o["domain_weight"] or 0),
+            "objectives": 0, "quests": 0, "cleared": 0, "attempted": 0, "seconds": 0.0,
+        })
+        d["objectives"] += 1
+        d["seconds"] += seconds_by_chunk.get(o["chunk_id"], 0.0)
+        for q in quests_by_objective.get(o["objective_id"], []):
+            d["quests"] += 1
+            d["cleared"] += 1 if q["quest_id"] in mine else 0
+            d["attempted"] += 1 if q["quest_id"] in tried else 0
+
+    total_seconds = sum(d["seconds"] for d in domains.values()) or 1.0
+    for d in domains.values():
+        d["attention_share"] = round(100 * d["seconds"] / total_seconds, 1)
+        d["progress"] = round(100 * d["cleared"] / d["quests"], 1) if d["quests"] else 0.0
+
+    # Which exam each document on the shelf is about. A board built from one
+    # exam version and studied from another reads correctly and teaches
+    # retired material, and no amount of grounding can see that.
+    guide_doc = ""
+    rows = store.table(config.T_PATHWAY).search().where(
+        f"scope = '{scope}'").limit(10).to_list()
+    if rows:
+        guide_doc = rows[0]["source_doc_id"]
+    versions, guide_version = [], []
+    for d in store.list_documents(scope):
+        codes = store.exam_codes(scope, d["doc_id"])
+        if not codes:
+            continue
+        versions.append({"filename": d["filename"], "codes": codes})
+        if d["doc_id"] == guide_doc:
+            guide_version = codes
+    mismatched = [v["filename"] for v in versions
+                  if guide_version and not set(v["codes"]) & set(guide_version)]
+
+    return {
+        "exam": guide_version, "material_versions": versions,
+        "version_mismatch": mismatched,
+        "domains": sorted(domains.values(), key=lambda d: -d["weight"]),
+        "objectives": len(board["objectives"]), "quests": len(board["quests"]),
+        "cleared": len(mine), "attempted": len(tried),
+        # Stated rather than implied: a board built from a guide that gave no
+        # weighting cannot be scored against the exam.
+        "unweighted_domains": sorted(d["domain"] for d in domains.values() if not d["weight"]),
+    }
+
+
+@app.get("/acc/api/quests")
+async def quests(classroom_id: str = "", domain: str = "", limit: int = 10,
+                 tenant_id: str = Depends(tenant), member=Depends(member)):
+    """Questions to work on next, without their answers.
+
+    The answer never leaves the server until the attempt is marked. A quest
+    that ships its own answer key is a quiz you can read.
+    """
+    import json as _json
+    scope = scope_of(classroom_id, tenant_id)
+    board = store.pathway(scope)
+    by_objective = {o["objective_id"]: o for o in board["objectives"]}
+    cleared = {a["quest_id"] for a in store.quest_attempts(scope, member.id) if a["correct"]}
+
+    out = []
+    for q in board["quests"]:
+        o = by_objective.get(q["objective_id"])
+        if o is None or q["quest_id"] in cleared:
+            continue
+        if domain and o["domain"] != domain:
+            continue
+        options = _json.loads(q["distractors"] or "[]") + [q["answer"]]
+        # Deterministic shuffle from the quest id: the same question looks the
+        # same to everyone in the room, which matters when they talk about it.
+        options.sort(key=lambda opt: hashlib.sha256(
+            (q["quest_id"] + opt).encode()).hexdigest())
+        out.append({
+            "quest_id": q["quest_id"], "kind": q["kind"], "prompt": q["prompt"],
+            "options": options, "domain": o["domain"], "objective": o["title"],
+            "weight": float(o["domain_weight"] or 0),
+        })
+        if len(out) >= max(1, min(limit, 50)):
+            break
+    return {"quests": out}
+
+
+@app.post("/acc/api/pathway")
+async def build_pathway(payload: dict, tenant_id: str = Depends(tenant)):
+    """Read an uploaded exam guide into a pathway. Returns once a pass is done;
+    call again to extend coverage."""
+    classroom_id = str(payload.get("classroom_id") or "")
+    doc_id = str(payload.get("doc_id") or "")
+    if not doc_id:
+        raise HTTPException(400, "doc_id is required")
+    scope = scope_of(classroom_id, tenant_id)
+    room = classroom.Classroom.find(classroom_id) if classroom_id else None
+    return await pathway.build_for(
+        scope, doc_id, str(payload.get("title") or ""),
+        (lambda p: room.note_graph({"kind": "pathway", **p})) if room else None)
 
 
 @app.get("/acc/api/posts")

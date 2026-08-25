@@ -22,6 +22,7 @@ import uuid
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from . import answer, config, identity, store
+from . import pathway as pathway_mod
 from .classroom import Classroom, Member, Stage
 
 router = APIRouter()
@@ -194,6 +195,55 @@ async def _handle(room: Classroom, member: Member, msg: dict, ws: WebSocket) -> 
             "text": result["answer"][:4000], "created_at": store.now(),
         }
         await asyncio.to_thread(store.add_post, row)
+
+    elif intent == "attention":
+        # What the reader saw, and for how long. This is the only durable
+        # record of where a session's attention actually went; everything else
+        # about a session dies with it.
+        rows = []
+        session = str(msg.get("session") or room.id)[:120]
+        for item in (msg.get("seen") or [])[:200]:
+            chunk_id = str(item.get("chunk_id") or "")
+            seconds = float(item.get("seconds") or 0)
+            if not chunk_id or seconds < config.ATTENTION_MIN_SECONDS:
+                continue                       # scrolling past is not reading
+            rows.append({
+                "scope": scope_for(room), "member_id": member.id,
+                "doc_id": str(item.get("doc_id") or ""), "chunk_id": chunk_id,
+                "session": session, "seconds": min(seconds, 3600.0),
+                "first_seen": store.now(), "last_seen": store.now(),
+            })
+        if rows:
+            await asyncio.to_thread(store.record_attention, rows)
+
+    elif intent == "quest_answer":
+        quest_id = str(msg.get("quest_id") or "")
+        chosen = str(msg.get("chosen") or "")
+        if not quest_id:
+            return
+        board = await asyncio.to_thread(store.pathway, scope_for(room))
+        quest = next((q for q in board["quests"] if q["quest_id"] == quest_id), None)
+        if quest is None:
+            return
+        # Marked on the server. A client that decides whether it was right is a
+        # client that can decide it was always right.
+        correct = chosen.strip() == (quest["answer"] or "").strip()
+        row = {
+            "run_id": uuid.uuid4().hex, "quest_id": quest_id, "scope": scope_for(room),
+            "member_id": member.id, "chosen": chosen[:400], "correct": correct,
+            "seconds": float(msg.get("seconds") or 0), "answered_at": store.now(),
+        }
+        await asyncio.to_thread(store.record_attempt, row)
+        await ws.send_text(json.dumps({
+            "event": "quest_marked", "quest_id": quest_id, "correct": correct,
+            "answer": quest["answer"], "why": quest["why"],
+            "chunk_id": quest["chunk_id"],
+            "span": [quest["span_start"], quest["span_end"]],
+        }))
+        # The room sees that someone answered, never what they chose. Progress
+        # is social; being wrong in front of everyone is not.
+        room.publish("quest_progress", exclude=member.id,
+                     by=member.name, correct=correct)
 
     elif intent == "resync":
         await ws.send_text(json.dumps(room.snapshot(member.id)))

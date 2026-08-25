@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 import time
 
 import lancedb
@@ -169,6 +170,53 @@ KG_RUNS = pa.schema([
     ("text_hash", pa.string()),     # the idempotency key: unchanged text is skipped
     ("extracted_at", pa.string()),
 ])
+
+# --- exam versions -----------------------------------------------------------
+# Certifications are versioned and the versions retire. A study guide for a
+# retired exam is not wrong about anything, which is exactly what makes it
+# dangerous: it reads correctly, cites a real page, and teaches material the
+# candidate will not be asked about. Catching the mismatch is worth more than
+# any amount of grounding, because grounding cannot see it.
+# Two real shapes: a letter prefix that may carry digits (SY0-701, DEA-C01,
+# AZ-104, N10-008) and CompTIA's all numeric pairs (220-1101). The suffix must
+# contain a digit, which is what separates an exam code from a hyphenated word
+# in a heading like FAN-OUT or READ-ONLY.
+_EXAM_CODE = re.compile(r"\b([A-Z]{1,4}[0-9]{0,2}-[0-9A-Z]{2,5}|[0-9]{3}-[0-9]{3,4})\b")
+# Standards and algorithms wear the same shape and are not exams.
+_NOT_AN_EXAM = {"ISO-27001", "NIST-800", "RFC-2119", "IEEE-802", "AES-256", "SHA-256",
+                "SHA-512", "RSA-2048", "RSA-4096", "MD-5", "SHA-1", "UTF-8", "UTF-16",
+                "ISO-9001", "PCI-DSS", "FIPS-140", "X-509", "TLS-1", "SSL-3"}
+
+
+# An all numeric code is indistinguishable from a phone number, and the front
+# matter of a published book is full of phone numbers. So a numeric code counts
+# only when the text says what it is, while a lettered code like SY0-701 is
+# distinctive enough to stand alone.
+_SAYS_EXAM = re.compile(r"exam|certification|objectives", re.I)
+_NEARBY = 60
+
+
+def exam_codes(tenant_id: str, doc_id: str, limit: int = 12) -> list[str]:
+    """Which exam this document is about, as it names itself.
+
+    Read from the front, because that is where a guide states its exam number
+    and a later mention is usually a comparison with another version.
+    """
+    counts: dict[str, int] = {}
+    for c in chunks_for(tenant_id, doc_id)[:limit]:
+        text = c["text"].upper()
+        for m in _EXAM_CODE.finditer(text):
+            code = m.group(1)
+            suffix = code.split("-", 1)[1]
+            if code in _NOT_AN_EXAM or not any(ch.isdigit() for ch in suffix):
+                continue
+            if code[0].isdigit():
+                window = c["text"][max(0, m.start() - _NEARBY):m.end() + _NEARBY]
+                if not _SAYS_EXAM.search(window):
+                    continue          # a phone number, not an exam
+            counts[code] = counts.get(code, 0) + 1
+    return [c for c, _ in sorted(counts.items(), key=lambda kv: -kv[1])[:3]]
+
 
 # --- the certification pathway ----------------------------------------------
 # Every row below carries the passage it was read out of. A pathway that cannot
@@ -486,22 +534,23 @@ def document_text(tenant_id: str, doc_id: str) -> dict:
     ).limit(5000).to_list()
     rows.sort(key=lambda r: int(r.get("ordinal") or 0))
 
-    pages: dict[int, list[str]] = {}
-    for r in rows:
-        pages.setdefault(int(r.get("page") or 1), []).append(r["text"])
-
-    ordered = sorted(pages)
+    # One section per chunk rather than per page. The page is what a citation
+    # names, but the chunk is what retrieval and the graph are keyed on, so it
+    # is also the only grain at which attention can be recorded and joined back
+    # to anything.
+    ordered = sorted({int(r.get("page") or 1) for r in rows})
     total = 0
     out = []
-    for p in ordered:
-        body = "\n\n".join(pages[p])
+    for r in rows:
+        body = r["text"]
         # A long document is still a document, but the room does not need all
         # of it in the DOM at once. Say what was left out rather than trailing
         # off silently.
         if total + len(body) > config.READER_MAX_CHARS:
             break
         total += len(body)
-        out.append({"page": p, "text": body})
+        out.append({"chunk_id": r["chunk_id"], "page": int(r.get("page") or 1),
+                    "text": body})
 
     return {
         "doc_id": doc_id,
@@ -509,7 +558,8 @@ def document_text(tenant_id: str, doc_id: str) -> dict:
         "pages": max(ordered) if ordered else 1,
         "pages_with_text": ordered,
         "sections": out,
-        "truncated_after": out[-1]["page"] if out and len(out) < len(ordered) else 0,
+        "truncated_after": (out[-1]["page"]
+                            if out and len(out) < len(rows) else 0),
     }
 
 
@@ -687,6 +737,53 @@ def drop_graph(scope: str, doc_id: str) -> None:
         f"scope = '{_escape(scope)}' AND doc_id = '{_escape(doc_id)}'")
     table(config.T_KG_RUNS).delete(
         f"scope = '{_escape(scope)}' AND doc_id = '{_escape(doc_id)}'")
+
+
+# --- exam versions -----------------------------------------------------------
+# Certifications are versioned and the versions retire. A study guide for a
+# retired exam is not wrong about anything, which is exactly what makes it
+# dangerous: it reads correctly, cites a real page, and teaches material the
+# candidate will not be asked about. Catching the mismatch is worth more than
+# any amount of grounding, because grounding cannot see it.
+# Two real shapes: a letter prefix that may carry digits (SY0-701, DEA-C01,
+# AZ-104, N10-008) and CompTIA's all numeric pairs (220-1101). The suffix must
+# contain a digit, which is what separates an exam code from a hyphenated word
+# in a heading like FAN-OUT or READ-ONLY.
+_EXAM_CODE = re.compile(r"\b([A-Z]{1,4}[0-9]{0,2}-[0-9A-Z]{2,5}|[0-9]{3}-[0-9]{3,4})\b")
+# Standards and algorithms wear the same shape and are not exams.
+_NOT_AN_EXAM = {"ISO-27001", "NIST-800", "RFC-2119", "IEEE-802", "AES-256", "SHA-256",
+                "SHA-512", "RSA-2048", "RSA-4096", "MD-5", "SHA-1", "UTF-8", "UTF-16",
+                "ISO-9001", "PCI-DSS", "FIPS-140", "X-509", "TLS-1", "SSL-3"}
+
+
+# An all numeric code is indistinguishable from a phone number, and the front
+# matter of a published book is full of phone numbers. So a numeric code counts
+# only when the text says what it is, while a lettered code like SY0-701 is
+# distinctive enough to stand alone.
+_SAYS_EXAM = re.compile(r"exam|certification|objectives", re.I)
+_NEARBY = 60
+
+
+def exam_codes(tenant_id: str, doc_id: str, limit: int = 12) -> list[str]:
+    """Which exam this document is about, as it names itself.
+
+    Read from the front, because that is where a guide states its exam number
+    and a later mention is usually a comparison with another version.
+    """
+    counts: dict[str, int] = {}
+    for c in chunks_for(tenant_id, doc_id)[:limit]:
+        text = c["text"].upper()
+        for m in _EXAM_CODE.finditer(text):
+            code = m.group(1)
+            suffix = code.split("-", 1)[1]
+            if code in _NOT_AN_EXAM or not any(ch.isdigit() for ch in suffix):
+                continue
+            if code[0].isdigit():
+                window = c["text"][max(0, m.start() - _NEARBY):m.end() + _NEARBY]
+                if not _SAYS_EXAM.search(window):
+                    continue          # a phone number, not an exam
+            counts[code] = counts.get(code, 0) + 1
+    return [c for c, _ in sorted(counts.items(), key=lambda kv: -kv[1])[:3]]
 
 
 # --- the certification pathway ----------------------------------------------

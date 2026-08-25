@@ -14,7 +14,7 @@ const state = {
   token: null, me: null, classroomId: null, courseId: '',
   leader: '', mode: 'follow', stage: { kind: 'idle' }, roster: [],
   seq: 0, ws: null, localPage: null, sessionDocs: new Set(),
-  loadedDoc: null, doc: null, pagesWithText: [], shownPageCache: 0, sessionDocs: new Set(),
+  loadedDoc: null, doc: null, pagesWithText: [], shownPageCache: 0, session: '', sessionDocs: new Set(),
 }
 
 const isLeader = () => state.me && state.me === state.leader
@@ -49,6 +49,8 @@ async function connect() {
   // The room is the channel. instance_id changes on every launch and could
   // never identify the room itself.
   state.classroomId = `${sdk.guildId || 'dm'}:${sdk.channelId}`
+  // instance_id names this launch, which is exactly what a session is.
+  state.session = new URLSearchParams(location.search).get('instance_id') || 'dev'
 }
 
 function openSocket() {
@@ -191,6 +193,7 @@ async function loadStage() {
            <p class="dim">Nothing in it can be cited, which is worth knowing
            before the seminar.</p></div>`
     stage.onscroll = onStageScroll
+    watchAttention()
   }
   scrollToPage(shownPage(), false)
   markPage(shownPage())
@@ -199,11 +202,19 @@ async function loadStage() {
 
 function renderDoc(d) {
   const para = (t) => esc(t).split(/\n\n+/).map((x) => `<p>${x}</p>`).join('')
-  const body = d.sections.map((sec) => `
-    <section class="pg" data-page="${sec.page}">
-      <span class="pgno" aria-hidden="true">${sec.page}</span>
+  // One section per chunk, because that is the grain attention is recorded at
+  // and the grain a citation resolves to. The page number is shown only when
+  // it changes, so the margin stays a page marker rather than a ruler.
+  let lastPage = null
+  const body = d.sections.map((sec) => {
+    const label = sec.page !== lastPage ? sec.page : ''
+    lastPage = sec.page
+    return `
+    <section class="pg" data-page="${sec.page}" data-chunk="${esc(sec.chunk_id)}">
+      ${label ? `<span class="pgno" aria-hidden="true">${label}</span>` : ''}
       ${para(sec.text)}
-    </section>`).join('')
+    </section>`
+  }).join('')
   const note = d.truncated_after
     ? `<p class="dim tail">Showing up to page ${d.truncated_after} of ${d.pages}.
          The rest is indexed and searchable, just not laid out here.</p>`
@@ -249,6 +260,60 @@ function onStageScroll() {
   scrollTimer = setTimeout(
     () => send({ intent: 'stage', ...state.stage, page: current }), 400)
 }
+
+// --- attention ---------------------------------------------------------------
+// The only durable record of where a session's attention went. Everything else
+// about a session dies when the last person leaves.
+
+const FLUSH_EVERY_MS = 20000
+const attention = { visible: new Map(), pending: new Map(), timer: null, observer: null }
+
+function watchAttention() {
+  attention.observer?.disconnect()
+  attention.visible.clear()
+  // Half the block in view, which is the difference between reading it and
+  // scrolling past it on the way somewhere else.
+  attention.observer = new IntersectionObserver((entries) => {
+    const now = performance.now()
+    for (const e of entries) {
+      const id = e.target.dataset.chunk
+      if (!id) continue
+      if (e.isIntersecting) attention.visible.set(id, now)
+      else settle(id, now)
+    }
+  }, { root: $('stage'), threshold: 0.5 })
+  for (const sec of $('stage').querySelectorAll('.pg[data-chunk]')) {
+    attention.observer.observe(sec)
+  }
+  if (!attention.timer) attention.timer = setInterval(flushAttention, FLUSH_EVERY_MS)
+}
+
+function settle(id, now) {
+  const since = attention.visible.get(id)
+  if (since === undefined) return
+  attention.visible.delete(id)
+  attention.pending.set(id, (attention.pending.get(id) || 0) + (now - since) / 1000)
+}
+
+function flushAttention() {
+  const now = performance.now()
+  // Bank what is still on screen without stopping its clock.
+  for (const id of [...attention.visible.keys()]) {
+    settle(id, now)
+    attention.visible.set(id, now)
+  }
+  const seen = [...attention.pending.entries()]
+    .map(([chunk_id, seconds]) => ({ chunk_id, seconds, doc_id: state.loadedDoc }))
+  attention.pending.clear()
+  if (seen.length) send({ intent: 'attention', session: state.session, seen })
+}
+
+// A tab that is hidden is not being read. Bank and stop rather than counting
+// the time someone spent in another window.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { flushAttention(); attention.visible.clear() }
+})
+window.addEventListener('pagehide', flushAttention)
 
 // --- the graph ---------------------------------------------------------------
 

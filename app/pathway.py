@@ -347,8 +347,8 @@ def commit(state: PathState) -> PathState:
     })
 
     objective_rows, quest_rows = {}, []
-    for i, q in enumerate(state.get("kept", [])):
-        o = q["objective"]
+
+    def objective_row(o: dict) -> str:
         objective_id = store.stable_id(pathway_id, o["domain"], o["title"])
         objective_rows.setdefault(objective_id, {
             "objective_id": objective_id, "pathway_id": pathway_id, "scope": scope,
@@ -358,6 +358,15 @@ def commit(state: PathState) -> PathState:
             "span_start": int(o["span"][0]), "span_end": int(o["span"][1]),
             "created_at": store.now(),
         })
+        return objective_id
+
+    # Objectives are written as soon as they are found, whether or not they got
+    # questions this pass. They are the board; questions fill it in.
+    for o in state.get("objectives", []):
+        objective_row(o)
+
+    for q in state.get("kept", []):
+        objective_id = objective_row(q["objective"])
         quest_rows.append({
             "quest_id": store.stable_id(objective_id, q["prompt"]),
             "objective_id": objective_id, "pathway_id": pathway_id, "scope": scope,
