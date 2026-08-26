@@ -45,9 +45,15 @@ def main() -> int:
     board = store.pathway(SCOPE)
     objectives = {o["objective_id"]: o for o in board["objectives"]}
 
+    # Read, not hardcoded. This said "the CompTIA SY0-701 objectives" on every
+    # report including the AWS one, which is the same overfitting the engine
+    # itself was just cleared of.
+    sources = [d.get("filename") or "" for d in store.list_documents(SCOPE)]
+    source = ", ".join(s for s in sources if s) or SCOPE
+
     print("=" * WIDTH)
     print("  WHICH STEP BROKE".center(WIDTH))
-    print("  diagnoses produced from the CompTIA SY0-701 objectives".center(WIDTH))
+    print(f"  diagnoses produced from {source}".center(WIDTH))
     print("=" * WIDTH)
     print(f"\n  Schemes read out of the guide : {', '.join(cov['axes']) or 'none'}")
     print(f"  Questions on the board        : {cov['quests']}")
