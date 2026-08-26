@@ -288,6 +288,29 @@ ATTENTION = pa.schema([
     ("last_seen", pa.string()),
 ])
 
+AXES = pa.schema([
+    ("axis_id", pa.string()),
+    ("scope", pa.string()),
+    ("name", pa.string()),          # "control type", as the guide names it
+    ("values", pa.string()),        # json array, exactly as the guide writes them
+    ("chunk_id", pa.string()),      # where it says so
+    ("span_start", pa.int64()),
+    ("span_end", pa.int64()),
+    ("created_at", pa.string()),
+])
+
+LABELS = pa.schema([
+    ("label_id", pa.string()),
+    ("scope", pa.string()),
+    ("quest_id", pa.string()),
+    ("option", pa.string()),        # the option text, which is how a chosen
+    ("role", pa.string()),          # answer | distractor    answer is matched
+    ("axis", pa.string()),
+    ("value", pa.string()),
+    ("chunk_id", pa.string()),
+    ("created_at", pa.string()),
+])
+
 CATALOG = pa.schema([
     ("entity", pa.string()), ("layer", pa.string()), ("status", pa.string()),
     ("implemented_by", pa.string()), ("grain", pa.string()), ("role", pa.string()),
@@ -311,6 +334,8 @@ _SCHEMAS = {
     config.T_QUESTS: QUESTS,
     config.T_QUEST_RUNS: QUEST_RUNS,
     config.T_ATTENTION: ATTENTION,
+    config.T_AXES: AXES,
+    config.T_LABELS: LABELS,
 }
 
 _db = None
@@ -851,6 +876,43 @@ def record_attempt(row: dict) -> None:
     table(config.T_QUEST_RUNS).add([row])
 
 
+# --- the reasoning chain -----------------------------------------------------
+
+def upsert_axes(rows: list[dict]) -> None:
+    _replace(config.T_AXES, "axis_id", rows)
+
+
+def upsert_labels(rows: list[dict]) -> None:
+    _replace(config.T_LABELS, "label_id", rows)
+
+
+def axes_in_scope(scope: str) -> list[dict]:
+    scope = _require(scope)
+    return table(config.T_AXES).search().where(
+        f"scope = '{_escape(scope)}'").limit(50).to_list()
+
+
+def labels_for(scope: str, quest_id: str) -> list[dict]:
+    scope = _require(scope)
+    return table(config.T_LABELS).search().where(
+        f"scope = '{_escape(scope)}' AND quest_id = '{_escape(quest_id)}'"
+    ).limit(200).to_list()
+
+
+def labelled_quests(scope: str) -> set[str]:
+    scope = _require(scope)
+    return {r["quest_id"] for r in table(config.T_LABELS).search().where(
+        f"scope = '{_escape(scope)}'").limit(50000).to_list()}
+
+
+def chunk_text(scope: str, chunk_id: str) -> str:
+    scope = _require(scope)
+    rows = table(config.T_CHUNKS).search().where(
+        f"tenant_id = '{_escape(scope)}' AND chunk_id = '{_escape(chunk_id)}'"
+    ).limit(1).to_list()
+    return rows[0]["text"] if rows else ""
+
+
 # --- attention ---------------------------------------------------------------
 
 def record_attention(rows: list[dict]) -> None:
@@ -935,7 +997,7 @@ def refresh_catalog() -> None:
     for name in (config.T_DOCUMENTS, config.T_CHUNKS, config.T_JOBS, config.T_POSTS,
                  config.T_NODES, config.T_EDGES, config.T_KG_RUNS,
                  config.T_OBJECTIVES, config.T_QUESTS, config.T_QUEST_RUNS,
-                 config.T_ATTENTION):
+                 config.T_ATTENTION, config.T_AXES, config.T_LABELS):
         counts[name] = table(name).count_rows() if name in conn.table_names() else 0
     t = table(config.T_CATALOG)
     t.delete("entity IS NOT NULL")

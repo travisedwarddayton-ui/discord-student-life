@@ -37,6 +37,10 @@ T_PATHWAY = "acc_pathway"
 T_OBJECTIVES = "acc_objectives"
 T_QUESTS = "acc_quests"
 T_QUEST_RUNS = "acc_quest_runs"
+# The reasoning chain: the guide's own classification schemes, and where each
+# option of each question sits on them.
+T_AXES = "acc_axes"
+T_LABELS = "acc_labels"
 # Where attention actually went. The one thing the room was throwing away.
 T_ATTENTION = "acc_attention"
 
@@ -132,6 +136,9 @@ CERT_OBJECTIVE_BUDGET = int(os.environ.get("ACC_CERT_OBJECTIVE_BUDGET", "6"))
 # How many passages of study material each objective draws its questions from.
 # The guide says what to know; these are where it is actually explained.
 CERT_SOURCES_PER_OBJECTIVE = int(os.environ.get("ACC_CERT_SOURCES", "2"))
+# Labelling is axes x options model calls per question, each of them a check
+# rather than a generation, so a run takes a bite and stops.
+CHAIN_QUEST_BUDGET = int(os.environ.get("ACC_CHAIN_BUDGET", "6"))
 # A stretch of reading counts as attention once it has been in front of someone
 # this long. Shorter than this is scrolling past, not reading.
 ATTENTION_MIN_SECONDS = int(os.environ.get("ACC_ATTENTION_MIN", "3"))

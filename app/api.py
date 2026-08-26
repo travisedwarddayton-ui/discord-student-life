@@ -18,7 +18,8 @@ from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import answer, classroom, config, extract, graph, identity, kgraph, pathway, realtime, store
+from . import (answer, classroom, config, diagnose, extract, graph, identity,
+               kgraph, pathway, realtime, store, taxonomy)
 
 STATIC = pathlib.Path(__file__).parent / "static"
 
@@ -398,6 +399,30 @@ async def scenery(name: str):
     if path.is_file():
         return FileResponse(path, media_type="image/png")
     return Response(status_code=204)
+
+
+@app.get("/acc/api/pattern")
+async def pattern(classroom_id: str = "", tenant_id: str = Depends(tenant),
+                  member=Depends(member)):
+    """Not that they get things wrong, but that they keep getting the same step
+    wrong. Reported with the numbers behind it, because that is a claim a
+    student is entitled to check."""
+    scope = scope_of(classroom_id, tenant_id)
+    return {**diagnose.pattern(scope, member.id), "coverage": diagnose.coverage(scope)}
+
+
+@app.post("/acc/api/chain")
+async def chain(payload: dict, tenant_id: str = Depends(tenant)):
+    """Read a guide's classification schemes, then write questions along them."""
+    classroom_id = str(payload.get("classroom_id") or "")
+    doc_id = str(payload.get("doc_id") or "")
+    if not doc_id:
+        raise HTTPException(400, "doc_id is required")
+    scope = scope_of(classroom_id, tenant_id)
+    if payload.get("scenarios"):
+        return await taxonomy.scenarios(scope, doc_id,
+                                        int(payload.get("per_axis") or 3))
+    return await taxonomy.build_for(scope, doc_id)
 
 
 @app.get("/acc/api/source")

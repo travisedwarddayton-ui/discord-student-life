@@ -21,7 +21,7 @@ import uuid
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from . import answer, config, identity, store
+from . import answer, config, diagnose, identity, store
 from . import pathway as pathway_mod
 from .classroom import Classroom, Member, Stage
 
@@ -264,9 +264,15 @@ async def _handle(room: Classroom, member: Member, msg: dict, ws: WebSocket) -> 
             "answered_at": store.now(),
         }
         await asyncio.to_thread(store.record_attempt, row)
+        # The diagnosis is a lookup, not a generation: everything it needs was
+        # decided offline. So it costs nothing to attach it here, and it
+        # arrives with the verdict rather than after a wait.
+        why = ({} if correct else
+               await asyncio.to_thread(diagnose.diagnose, scope_for(room),
+                                       quest_id, chosen))
         await ws.send_text(json.dumps({
             "event": "quest_marked", "quest_id": quest_id, "correct": correct,
-            "helped": row["helped"],
+            "helped": row["helped"], "diagnosis": why.get("steps", []),
             "answer": quest["answer"], "why": quest["why"],
             "chunk_id": quest["chunk_id"],
             "span": [quest["span_start"], quest["span_end"]],

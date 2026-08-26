@@ -29,7 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import api, classroom, config, identity, store  # noqa: E402
 
-ROOM = "cert-test"
+# The room whose board to play. Defaults to the Security+ one, because that is
+# the board the reasoning engine is built against; pass another as argv[1].
+ROOM = sys.argv[1] if len(sys.argv) > 1 else "secplus"
 SCOPE = f"{config.CLASSROOM_PREFIX}:{ROOM}"
 
 PEOPLE = {
@@ -87,7 +89,8 @@ def main() -> int:
     board = client.get(f"/acc/api/board?classroom_id={ROOM}", headers=auth).json()
     check("there is a board to play", bool(board["domains"]), board.get("domains"))
     if not board["domains"]:
-        print("\nNo pathway built for this room yet.\n")
+        print(f"\nNo pathway built for {SCOPE} yet. Build one, or pass a room "
+              f"name as the first argument.\n")
         return 1
 
     weights = {d["domain"]: d["weight"] for d in board["domains"]}
