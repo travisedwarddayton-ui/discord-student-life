@@ -97,6 +97,16 @@ attached, because that is a claim a student is entitled to check:
   and correct over the socket, and `drawVerdict` did not render it, which meant
   the entire product claim was invisible in the product. The gameplay suite now
   asserts it over the socket, because that is the only path a student sees.
+* **the subject gate was rejecting everything.** It scored 2 of 8 on the
+  schemes this guide states, answering false for security controls, control
+  types, encryption level, certificate type and threat actors. The failure was
+  invisible because the axes had been stored by an earlier run, so the board
+  kept working; the next guide ingested would have reported "states no
+  classification scheme to reason over" and it would have looked like a
+  property of the guide. Naming both outcomes explicitly and giving a decision
+  rule rather than a category took it to 8 of 8, and `tests/gate_subject.py`
+  now holds the cases, because a prompt is not code and drifts when the model
+  behind it changes.
 * **`run.sh` reported a healthy bring-up as a failure**: it probed `/health`
   when every route is under `/acc`, and grepped a log cloudflared fills with
   control characters without `-a`, so it printed "no tunnel URL" while the

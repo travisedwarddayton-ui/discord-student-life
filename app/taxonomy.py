@@ -81,15 +81,42 @@ JSON only:
 Passage:
 %s"""
 
-SUBJECT_AXIS = """An exam guide describes two things: the subject being
-certified, and the exam itself (its question formats, its scoring, its length).
+# Measured, not assumed. The first version of this asked "is it about the
+# SUBJECT, or about the exam itself?" and scored 2 of 8 on the schemes this
+# guide actually states: it answered false for security controls, control
+# types, encryption level, certificate type and threat actors, which is every
+# scheme worth reasoning over. A gate that rejects everything is not a
+# conservative gate, it is a broken one, and because the axes had been stored
+# by an earlier run it kept working while quietly guaranteeing that the next
+# guide would produce "states no classification scheme to reason over".
+#
+# What fixed it was naming both outcomes explicitly instead of asking an
+# either/or and hoping the key matched, plus a decision rule the model can
+# apply rather than a category it has to feel. 8 of 8. tests/gate_subject.py
+# holds the cases.
+SUBJECT_AXIS = """A certification guide classifies two different kinds of thing:
 
-Is this classification scheme about the SUBJECT, or about the exam itself?
+  the SUBJECT being certified, such as kinds of attack, kinds of control,
+    kinds of encryption
+  the EXAM as an artifact, such as question formats, scoring, time limits,
+    passing marks
+
+Which kind is this scheme?
 
 Scheme: %s
 Values: %s
 
-Answer JSON only: {"subject": true} or {"subject": false}"""
+The test: a candidate is examined ON the subject, and is never examined on the
+exam's own format. If a candidate could be shown a situation and asked which of
+these values it is, and be marked right or wrong, the scheme is the subject.
+
+The way an exam divides itself up is the exam, not the subject. A list of
+domains, objectives or sections is how the paper is organised, even though the
+material inside each one is the subject.
+
+Answer JSON only, no other text.
+  {"subject": true}   this scheme classifies the subject
+  {"subject": false}  this scheme classifies the exam itself"""
 
 AFFIRM = """Does this passage support classifying that option this way?
 
