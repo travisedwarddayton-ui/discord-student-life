@@ -203,10 +203,22 @@ def db():
 
 
 def table(name: str):
+    """Open, creating on first use.
+
+    Ask forgiveness rather than permission: the listing this used to check can
+    be stale, and two callers reaching a new table at once both saw it missing
+    and both tried to create it. Opening first also makes the common path one
+    call instead of two.
+    """
     conn = db()
-    if name not in conn.table_names():
-        conn.create_table(name, schema=_SCHEMAS[name])
-    return conn.open_table(name)
+    try:
+        return conn.open_table(name)
+    except Exception:
+        try:
+            conn.create_table(name, schema=_SCHEMAS[name])
+        except Exception:
+            pass                    # someone else created it between the two
+        return conn.open_table(name)
 
 
 def _escape(value: str) -> str:

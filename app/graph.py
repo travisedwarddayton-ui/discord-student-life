@@ -91,8 +91,23 @@ def receive(state: IngestState) -> IngestState:
 
 
 def extract_node(state: IngestState) -> IngestState:
+    """Read the file, and treat a file that cannot be read as a failed document
+    rather than as a failed pipeline.
+
+    An encrypted PDF, a truncated upload, a format that lies about itself: all
+    of those used to raise out of here and take the whole ingest with them, so
+    one bad file in a room meant a traceback instead of a labelled tile. The
+    promise is that anything can be dropped in, and that promise includes the
+    things that turn out to be unreadable.
+    """
     _mark(state, "extract")
-    pages = extract.extract(state["mime"], state["data"])
+    try:
+        pages = extract.extract(state["mime"], state["data"])
+    except Exception as exc:
+        state["pages"], state["pages_count"] = [], 0
+        state["status"] = "failed"
+        state["detail"] = f"could not be read: {type(exc).__name__}: {exc}"[:300]
+        return state
     state["pages"] = pages
     state["pages_count"] = len(pages)
     return state
