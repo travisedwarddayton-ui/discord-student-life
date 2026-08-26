@@ -48,12 +48,17 @@ nohup cloudflared tunnel --protocol http2 --url "http://localhost:${PORT}" \
 echo $! > .run/tunnel.pid
 
 for _ in $(seq 1 40); do
-  URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' .run/tunnel.log | head -1)
+  # -a because cloudflared writes control characters into its log, and without
+  # it grep calls the file binary and prints "binary file matches" instead of the
+  # URL — the bring-up then reports no tunnel while the tunnel is up and serving.
+  URL=$(grep -aoE 'https://[a-z0-9-]+\.trycloudflare\.com' .run/tunnel.log | head -1)
   [ -n "${URL:-}" ] && break
   read -rt 1 <> <(:) || true
 done
 
-curl -sf -o /dev/null "http://localhost:${PORT}/health" \
+# /acc/health, not /health: every route in this app is under /acc, and probing
+# the bare path 404s and reports a healthy service as dead.
+curl -sf -o /dev/null "http://localhost:${PORT}/acc/health" \
   && echo "service healthy on :${PORT}" \
   || echo "service NOT healthy — see .run/service.log"
 

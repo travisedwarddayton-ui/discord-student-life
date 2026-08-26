@@ -10,6 +10,8 @@ game or a quiz with a progress bar:
   * a cleared question stops being served
   * the room sees that someone answered and never what they chose
   * a wrong answer can point at the sentence that settles it
+  * and, when the question sits on a scheme, says which step of the reasoning
+    broke — over the socket, which is the only place a student ever sees it
 
 Real board, real tables, real sockets. Only `identity.resolve` is stubbed.
 
@@ -149,6 +151,56 @@ def main() -> int:
             check("but never what they chose",
                   heard is not None and "chosen" not in heard and "answer" not in heard,
                   heard)
+
+            # --- which step broke, delivered to the client --------------------
+            # The diagnosis being correct in `diagnose.diagnose` proves nothing
+            # a student benefits from. It has to survive the socket, which is
+            # the only path it ever travels in the product.
+            picked = None
+            for cand in client.get(
+                    f"/acc/api/quests?classroom_id={ROOM}&limit=50",
+                    headers=auth).json()["quests"]:
+                # Not the question the marking checks above are counting
+                # attempts on: two blocks answering the same quest makes the
+                # attempt tally read 4 and the failure look like a marking bug.
+                if cand["quest_id"] == first["quest_id"]:
+                    continue
+                labs = store.labels_for(SCOPE, cand["quest_id"])
+                if not labs:
+                    continue
+                # A real distractor, not an invented string: the engine is
+                # deliberately silent about options nobody offered.
+                answer = next(lab["value"] for lab in labs if lab["role"] == "answer")
+                other = next((lab["option"] for lab in labs
+                              if lab["role"] != "answer" and lab["value"] != answer),
+                             None)
+                if other:
+                    picked = (cand, other)
+                    break
+            check("a question that sits on a scheme is on the board",
+                  picked is not None)
+            if picked is not None:
+                cand, distractor = picked
+                ada.send_text(json.dumps({
+                    "intent": "quest_answer", "quest_id": cand["quest_id"],
+                    "chosen": distractor, "seconds": 6.0}))
+                diag = wait_for(ada, "quest_marked")
+                steps = (diag or {}).get("diagnosis") or []
+                check("a wrong answer arrives with the step that broke",
+                      bool(steps), diag)
+                if steps:
+                    print(f"  ...  {steps[0]['says']}")
+                    check("named as a scheme, with both sides of the confusion",
+                          bool(steps[0].get("axis"))
+                          and steps[0].get("chose") != steps[0].get("needed"),
+                          steps[0])
+                ada.send_text(json.dumps({
+                    "intent": "quest_answer", "quest_id": cand["quest_id"],
+                    "chosen": diag["answer"], "seconds": 6.0}))
+                good = wait_for(ada, "quest_marked")
+                check("and a correct answer carries no diagnosis at all",
+                      good is not None and good["correct"]
+                      and not good.get("diagnosis"), good)
 
             # --- asking about the material, and what it costs ----------------
             ada.send_text(json.dumps({"intent": "ask",

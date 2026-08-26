@@ -427,6 +427,23 @@ mark.sel {
 .teach .verdictline.wrong { color: #c9484c; }
 .stars { font-size: 1.2rem; letter-spacing: .1em; color: var(--gold); }
 
+/* Which step of the reasoning broke. Sits above the answer and is styled to be
+   read rather than skimmed past, because it is the only thing on this panel a
+   student could not have got from an answer key. Absent entirely when the
+   engine has nothing grounded to say. */
+.teach .broke {
+  margin: .5rem 0 .65rem; padding: .55rem .7rem;
+  border-left: 3px solid var(--gold);
+  background: rgba(255, 200, 60, .07); border-radius: 0 6px 6px 0;
+}
+.teach .brokestep { font-size: .92rem; line-height: 1.45; }
+.teach .brokeaxis {
+  margin-top: .3rem; font-size: .74rem; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--gold);
+}
+.teach .brokeaxis .dim { color: var(--muted); text-transform: none;
+  letter-spacing: 0; }
+
 .adv .nextbtn {
   background: var(--violet); color: #fff; border: 0; border-radius: 12px;
   padding: .55rem 1.1rem; font-weight: 700; cursor: pointer;

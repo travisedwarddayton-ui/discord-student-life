@@ -165,19 +165,33 @@ export function drawScene(quest, step, total, tiles, picked) {
     </div>`
 }
 
-/** After marking: the sentence from the source that settles it, with the words
- *  that matter highlighted. This is the panel Langly fills with a dictionary
- *  entry; ours fills it with a citation, which is the one thing we have that
- *  they do not. */
+/** After marking: which step of the reasoning broke, then the sentence from the
+ *  source that settles it, with the words that matter highlighted. This is the
+ *  panel Langly fills with a dictionary entry; ours fills it with a diagnosis
+ *  and a citation, which are the two things we have that they do not.
+ *
+ *  The diagnosis goes ABOVE the answer deliberately. Read the answer first and
+ *  the mistake becomes "I picked the wrong box"; read the step first and it
+ *  becomes "I classified this situation wrong", which is the lesson. And it is
+ *  often empty — a question whose options are all the same kind of thing has no
+ *  step to name — so the block disappears entirely rather than padding itself
+ *  with an explanation nobody grounded. */
 export function drawVerdict(quest, marked, stars, source) {
   const quote = source?.text || ''
   const span = marked.span || [0, 0]
   const before = esc(quote.slice(Math.max(0, span[0] - 140), span[0]))
   const hit = esc(quote.slice(span[0], span[1]))
   const after = esc(quote.slice(span[1], span[1] + 140))
+  const steps = (marked.diagnosis || []).map(d => `
+        <div class="broke">
+          <div class="brokestep">${esc(d.says)}</div>
+          <div class="brokeaxis">${esc(d.chose)} &rarr; ${esc(d.needed)}
+            <span class="dim">on ${esc(d.axis)}</span></div>
+        </div>`).join('')
   return `<div class="card">
       <div class="verdictline ${marked.correct ? 'right' : 'wrong'}">
         ${marked.correct ? 'Correct' : 'Not this time'}</div>
+      ${steps}
       ${marked.correct
         ? `<div class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>` : ''}
       <div class="term">${esc(marked.answer)}</div>
