@@ -113,6 +113,28 @@ Answer: %s
 Answer JSON only: {"subject": true} if it is about the subject being certified,
 {"subject": false} if it is about the guide's own structure."""
 
+# The regexes below catch the obvious shapes for free, and a guide will always
+# find a phrasing they do not cover. AWS produced "What is the intended audience
+# for the AWS Certified Cloud Practitioner (CLF-C02) exam?" — grounded, correct,
+# and testing nothing anybody is certified in. The same fix that worked for the
+# taxonomy's schemes works here: ask, rather than adding a fourth pattern.
+SUBJECT_QUEST = """A certification guide describes two different things: the
+SUBJECT being certified, and the EXAM as an artifact.
+
+Is this question about the subject, or about the exam itself?
+
+Question: %s
+Answer: %s
+
+About the EXAM: its audience, length, cost, scoring, passing mark, question
+formats, how its domains are numbered or weighted, what it is called.
+About the SUBJECT: anything a candidate is expected to know or do in the field.
+
+Answer JSON only, no other text.
+  {"subject": true}   this question is about the subject
+  {"subject": false}  this question is about the exam itself"""
+
+
 WRONG = """Is this option a WRONG answer to this question, according to the
 text? An option that is actually correct, or that the text supports, is not a
 wrong answer.
@@ -174,6 +196,33 @@ def read(state: PathState) -> PathState:
     return state
 
 
+# A guide numbers its own sections, and does it inconsistently: AWS writes
+# "Domain 1: Cloud Concepts" in the outline and "Cloud Concepts" in the body,
+# CompTIA writes "1.0 General Security Concepts". Two passages of the same
+# guide therefore yield two names for one domain, and keying on the raw string
+# stored both — four AWS domains became eight and the weightings summed to
+# 200%, which is a wrong claim about the exam printed straight onto the board.
+#
+# The number is the guide's bookkeeping, not part of the domain's identity, so
+# it comes off before the name is used or compared. The trailing separator is
+# required so that a domain genuinely called "5G Security" or "3D Modelling"
+# keeps its name.
+_NUMBERING = re.compile(
+    r"""^\s*
+        (?:domain|section|part|module|area|unit|chapter)?   # the word, if any
+        \s*
+        [0-9]+(?:\.[0-9]+)*                                 # 1, 4, 1.0, 2.3.1
+        \s*[:.)\-\u2013\u2014]?\s+                          # and a separator
+    """,
+    re.IGNORECASE | re.VERBOSE)
+
+
+def _unnumber(name: str) -> str:
+    """"Domain 1: Cloud Concepts" -> "Cloud Concepts". Never to nothing."""
+    stripped = _NUMBERING.sub("", name).strip()
+    return stripped or name.strip()
+
+
 async def domains(state: PathState) -> PathState:
     """Domains, with what the guide says each is worth.
 
@@ -194,12 +243,15 @@ async def domains(state: PathState) -> PathState:
         except Exception:
             continue
         for d in parsed.get("d", [])[:12]:
-            name = str(d.get("name") or "").strip()
-            if not name or len(name) > 90:
+            raw = str(d.get("name") or "").strip()
+            if not raw or len(raw) > 90:
                 continue
-            span = _span(c, str(d.get("q") or ""), name)
+            # Grounded against what the guide actually wrote, numbering and
+            # all, before the numbering is dropped from the name we keep.
+            span = _span(c, str(d.get("q") or ""), raw)
             if not span:
                 continue                      # the guide does not say it here
+            name = _unnumber(raw)
             key = kgraph.normalise(name)
             prior = found.get(key)
             weight = _weight(d.get("w"))
@@ -368,16 +420,20 @@ def ground(state: PathState) -> PathState:
 
 
 async def attest(state: PathState) -> PathState:
-    """Two questions per quest, and both have to come back right.
+    """Three questions per quest, and all of them have to come back right.
 
-    Does the guide support the answer, and is each wrong option actually wrong?
-    The second is the one that matters. An unchecked distractor that happens to
-    be true teaches the student something false and then marks them down for
-    knowing it.
+    Is this about the subject at all, does the guide support the answer, and is
+    each wrong option actually wrong? The last is the one that matters most. An
+    unchecked distractor that happens to be true teaches the student something
+    false and then marks them down for knowing it.
     """
     kept = []
     for q in state["quests"]:
         text = q["chunk"]["text"][:1200]
+        # Asked first: it is the cheapest way to not spend the other calls on a
+        # question that should not exist.
+        if not await llm.yes_no(SUBJECT_QUEST % (q["prompt"], q["answer"]), "subject"):
+            continue
         if not await llm.yes_no(ATTEST % (q["prompt"], q["answer"], text), "supported"):
             continue
         good = []

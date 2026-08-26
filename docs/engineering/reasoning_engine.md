@@ -112,6 +112,57 @@ attached, because that is a claim a student is entitled to check:
   control characters without `-a`, so it printed "no tunnel URL" while the
   tunnel was up and serving.
 
+## A second certification
+
+Everything above is plausible on one guide. A tool for Security+ and a machine
+that reasons over certifications look identical until a second guide arrives,
+and the difference is the whole value: one is a study aid, the other is a
+product line.
+
+`tests/second_guide.py <guide.pdf> <room> --fresh` runs the real pipeline end
+to end on anything. On the AWS Certified Cloud Practitioner exam guide
+(CLF-C02), with no code changes and nothing in the code naming the subject:
+
+| | |
+|---|---|
+| domains read | 4, weighted 34 / 30 / 24 / 12, summing to 100 |
+| schemes read | 6, including compute purchasing options, deployment models, connectivity options, database type |
+| questions built along a scheme | 12 |
+| of those, able to name the step | 12 |
+
+```
+A retail company wants to use a public cloud provider for its web application
+but must keep its legacy database on servers in its own office.
+
+  chose cloud, needed hybrid
+  > You chose a cloud deployment model where the situation calls for a hybrid
+    one.
+```
+
+Two bugs only the second guide could expose, both of them overfitting to how
+CompTIA happens to write:
+
+* **every AWS domain was stored twice** and the board claimed weightings
+  totalling 200%. AWS writes "Domain 1: Cloud Concepts" in its outline and
+  "Cloud Concepts" in its body; the dedup key was the raw string, so one domain
+  became two. CompTIA's "1.0 General Security Concepts" never exposed it. The
+  numbering is the guide's bookkeeping, not part of a domain's identity, so it
+  now comes off before the name is used or compared — carefully enough that a
+  domain called "5G Security" keeps its name.
+* **the pathway wrote questions about the exam**, such as "What is the intended
+  audience for the AWS Certified Cloud Practitioner (CLF-C02) exam?" Grounded,
+  correct, and testing nothing anybody is certified in. The screen was a
+  regex, which is the approach that already failed for schemes; it is now the
+  same model gate, asked before the two calls that would otherwise be spent on
+  a question that should not exist. Junk recall questions on the AWS board fell
+  from 7 to 2.
+
+The board still mixes the two kinds. A question generated along a scheme can
+always name the step, because that is what it was built from; the recall
+questions from the pathway stage mark right or wrong and cannot say why. Both
+numbers are reported rather than averaged, because the honest claim is about
+the first kind.
+
 ## The one question
 
 `tests/diagnoses_report.py` prints real questions, a real wrong option, the

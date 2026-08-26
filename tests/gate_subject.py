@@ -1,4 +1,4 @@
-"""Does the subject gate still keep the subject and drop the exam?
+"""Do the subject gates still keep the subject and drop the exam?
 
 A guide classifies its own exam as readily as it classifies the subject, and
 "types of questions: multiple-choice, performance-based" is a real
@@ -17,6 +17,12 @@ A prompt is not code and drifts when the model behind it changes, so the cases
 that decided the wording are kept where a regression shows up as a failure
 rather than as an empty board.
 
+There are two of them, for the same reason in two places: one screens the
+classification schemes the taxonomy reasons over, the other screens the
+questions the pathway writes. AWS produced "What is the intended audience for
+the AWS Certified Cloud Practitioner (CLF-C02) exam?" — grounded, correct, and
+testing nothing anybody is certified in.
+
     tests/gate_subject.py
 """
 from __future__ import annotations
@@ -27,7 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import llm, taxonomy  # noqa: E402
+from app import llm, pathway, taxonomy  # noqa: E402
 
 # Left column: what the guide calls it and the values it lists. Right: whether
 # a candidate is examined on it. The first five are read out of SY0-701; the
@@ -57,6 +63,23 @@ CASES = [
 FLOOR = 7
 
 
+# Questions, rather than schemes. The first two are the shapes a guide invites:
+# it describes itself in the same voice it describes the subject.
+QUESTIONS = [
+    ("What is the intended audience for the AWS Certified Cloud Practitioner "
+     "(CLF-C02) exam?", "Candidates from non-IT backgrounds", False),
+    ("How many questions are on the exam?", "65", False),
+    ("What percentage of scored content is Security and Compliance?", "30%", False),
+    ("Which compute purchasing option suits a fault-tolerant batch job that can "
+     "be interrupted?", "Spot Instances", True),
+    ("A company must keep all data in its own data center. Which deployment "
+     "model does this require?", "On-premises", True),
+    ("Which control type restores a system after an incident?", "Corrective", True),
+]
+
+QUESTION_FLOOR = 5
+
+
 async def main() -> int:
     print("\nThe subject gate\n")
     good = 0
@@ -68,13 +91,28 @@ async def main() -> int:
         print(f"  {'PASS' if ok else 'FAIL'}  {scheme:20s} is {kind}"
               f"{'' if ok else f'  — called it {"subject" if got else "exam"}'}")
 
-    print(f"\n{good} of {len(CASES)} correct, floor {FLOOR}\n")
+    print(f"\n  {good} of {len(CASES)} schemes correct, floor {FLOOR}")
+
+    print("\nThe same gate on questions\n")
+    qgood = 0
+    for question, answer, want in QUESTIONS:
+        got = await llm.yes_no(pathway.SUBJECT_QUEST % (question, answer), "subject")
+        ok = got == want
+        qgood += ok
+        kind = "the subject" if want else "the exam itself"
+        print(f"  {'PASS' if ok else 'FAIL'}  {question[:58]:58s} is {kind}")
+    print(f"\n  {qgood} of {len(QUESTIONS)} questions correct, floor {QUESTION_FLOOR}\n")
+
+    good_enough = good >= FLOOR and qgood >= QUESTION_FLOOR
     if good < FLOOR:
         print("  The gate has stopped discriminating. Left alone this does not\n"
               "  raise an error: it produces a guide that appears to state no\n"
               "  classification scheme, and an empty board that looks like the\n"
               "  guide's fault.\n")
-    return 0 if good >= FLOOR else 1
+    if qgood < QUESTION_FLOOR:
+        print("  The question gate has stopped discriminating. A study tool that\n"
+              "  asks what the exam costs is grounded, correct and worthless.\n")
+    return 0 if good_enough else 1
 
 
 if __name__ == "__main__":
