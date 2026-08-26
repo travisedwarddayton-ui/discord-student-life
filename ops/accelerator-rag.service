@@ -1,11 +1,19 @@
 [Unit]
-Description=accelerator-rag — upload + grounded answering service
+# A USER unit, deliberately, and not for tidiness. `sudo systemctl daemon-reload`
+# revokes --gpus from every running Docker container on this box, and one of
+# them (hhem-gate) is the Apostles hallucination gate. `systemctl --user
+# daemon-reload` talks to the user manager and cannot do that. deathstar has
+# Linger=yes, so a user unit still starts at boot with nobody logged in.
+#
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now accelerator-rag
+#
+Description=accelerator-rag — the Security+ reasoning engine, and the Activity origin
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=deathstar
 WorkingDirectory=/mnt/projects/dev/accelerator-rag
 EnvironmentFile=/home/deathstar/.config/hivemind/voyage.env
 EnvironmentFile=/mnt/projects/dev/accelerator-rag/.env
@@ -19,4 +27,4 @@ MemoryMax=3G
 MemoryHigh=2G
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

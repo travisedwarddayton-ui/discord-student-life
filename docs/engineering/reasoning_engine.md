@@ -124,3 +124,34 @@ Yes means the premise holds and this is worth building out. No means Security+
 failures are recall rather than reasoning, and the approach needs rethinking
 before another day goes into it. Nothing else on the roadmap is worth doing
 before that answer exists.
+
+## Running it
+
+`secplus.realtimedata.ai`, pasted once into Developer Portal -> Activities ->
+URL Mappings, root `/`. It does not change.
+
+That is a deliberate replacement for the quick tunnel this ran on. A quick
+tunnel expires, and an Activity has no address bar, so what an expired one
+looks like from inside Discord is a white screen indistinguishable from a bug
+in the app. It cost one debugging session that had nothing to debug.
+
+Both halves of the stable route live on Cloudflare rather than on this box: a
+proxied CNAME onto the shared `apostles` named tunnel, plus an ingress rule
+ahead of the catch-all. `ops/publish_hostname.py` is idempotent, adapted from
+the helper the other subdomains on the zone were published with, and takes
+`--dry-run`.
+
+The half that does die on this box is the origin, so it is a systemd unit:
+
+    systemctl --user enable --now accelerator-rag
+
+A **user** unit, and not for tidiness. `sudo systemctl daemon-reload` revokes
+`--gpus` from every running container here, and one of them is the Apostles
+hallucination gate; `systemctl --user daemon-reload` talks to the user manager
+and cannot. `deathstar` has `Linger=yes`, so a user unit still starts at boot
+with nobody logged in. Verified after installing: `hhem-gate` still enumerates
+the 4090.
+
+`./run.sh` now checks the origin and prints the stable hostname. `./run.sh
+--quick` still raises a throwaway tunnel, for when the Cloudflare route itself
+is what is broken.
