@@ -75,11 +75,18 @@ def main() -> int:
     quests = board["quests"]
 
     # --- a wrong answer names the step ---------------------------------------
+    # A question that HAS labels is not the same as one that can diagnose: the
+    # answer and the wrong option have to sit on the same scheme and differ on
+    # it. Selecting on the weaker property picked a recall question whose
+    # answer was labelled on one scheme and whose distractors were on another,
+    # and the silence that produced is correct behaviour being read as a bug.
     sample = None
     for q in quests:
-        wrong = json.loads(q["distractors"] or "[]")
-        if wrong and store.labels_for(SCOPE, q["quest_id"]):
-            sample = (q, wrong[0])
+        for option in json.loads(q["distractors"] or "[]"):
+            if diagnose.diagnose(SCOPE, q["quest_id"], option)["explained"]:
+                sample = (q, option)
+                break
+        if sample:
             break
     check("a question with wrong options exists", sample is not None)
     if sample is None:
@@ -149,6 +156,15 @@ def main() -> int:
 
     store.table(config.T_QUEST_RUNS).delete(f"member_id = '{member}'")
     check("test attempts removed", not store.quest_attempts(SCOPE, member))
+
+    # --- and it reads like English ------------------------------------------
+    # A guide names its schemes in the plural, and a sentence about one option
+    # needs the singular. "a managerial control categorie" undoes in one word
+    # the impression that any of this was built carefully.
+    from app.diagnose import _singular  # noqa: PLC0415
+    wrong_english = [a["name"] for a in axes
+                     if _singular(a["name"]).endswith(("ie", "sse", "si"))]
+    check("scheme names are made singular properly", not wrong_english, wrong_english)
 
     print(f"\n{ok} passed, {bad} failed\n")
     return 1 if bad else 0

@@ -53,15 +53,23 @@ OBJECTIVES = """This is part of an exam guide, from the domain "%s".
 List the objectives it states for that domain: the things a candidate is
 expected to be able to do or know.
 
+An objective is a whole statement of a capability, usually numbered, such as
+"1.2 Summarise fundamental security concepts" or "Task Statement 4.1: Compare
+AWS pricing models". The bullet points underneath one are the topics it covers,
+not objectives of their own: "Alerting", "Archiving" and "Alert tuning" are
+parts of an objective about monitoring, not three objectives.
+
 Rules:
 - Only objectives written in this text. Nothing implied, nothing from
   elsewhere, nothing you think ought to be there.
-- t is the objective, in the guide's own words where possible.
+- t is the objective, in the guide's own words, without its number.
+- n is the number the guide gives it, exactly as written, or "" if it gives none.
 - q is the fragment you read it from, copied verbatim, at most 100 characters.
+- Do not list a bare topic or a sub-bullet as an objective.
 - At most 12.
 
 JSON only:
-{"o":[{"t":"","q":""}]}
+{"o":[{"t":"","n":"","q":""}]}
 
 Text:
 %s"""
@@ -223,6 +231,26 @@ def _unnumber(name: str) -> str:
     return stripped or name.strip()
 
 
+# One objective, written two ways, is two objectives as far as a stable id is
+# concerned. Across repeated runs SY0-701 grew to 55 objectives for an exam
+# that states about 28, because the model returned "Explain appropriate
+# incident response activities" on one pass and the same sentence with a full
+# stop on the next, and a passage wrapped mid-sentence put a newline inside a
+# third. None of that is a difference in what a candidate must do, and all of
+# it inflated the board and deflated every coverage number computed from it.
+def _clean_title(title: str) -> str:
+    """The same objective must produce the same string every time."""
+    collapsed = " ".join(title.split())
+    return _unnumber(collapsed).rstrip(" .;:").strip()
+
+
+# An objective is a capability; the bullets under it are its topics. "Alerting"
+# and "Archiving" are not things a candidate is examined on separately, and as
+# board entries they are unanswerable.
+def _is_objective(title: str) -> bool:
+    return len(title.split()) >= 4 and len(title) >= 16
+
+
 async def domains(state: PathState) -> PathState:
     """Domains, with what the guide says each is worth.
 
@@ -276,15 +304,26 @@ async def objectives(state: PathState) -> PathState:
             except Exception:
                 continue
             for o in parsed.get("o", [])[:12]:
-                title = str(o.get("t") or "").strip()
-                if not title or len(title) < 6:
+                raw = str(o.get("t") or "").strip()
+                if not raw:
                     continue
-                span = _span(c, str(o.get("q") or ""), title)
+                # Grounded against what the guide wrote, before it is tidied.
+                span = _span(c, str(o.get("q") or ""), raw)
                 if not span:
                     continue
-                out.append({"domain": d["name"], "weight": d["weight"], "title": title,
+                title = _clean_title(raw)
+                if not _is_objective(title):
+                    continue
+                out.append({"domain": d["name"], "weight": d["weight"],
+                            "title": title, "number": str(o.get("n") or "").strip(),
                             "chunk": c, "span": span})
-    # One objective per wording per domain; a guide repeats itself across pages.
+    # A guide that numbers its objectives has told us which statements are
+    # objectives, so believe it and drop the rest. A guide that numbers none
+    # has not, and then everything that reads like a capability is kept.
+    if any(o["number"] for o in out):
+        out = [o for o in out if o["number"]]
+
+    # One objective per domain, whatever wording it arrived in.
     seen, unique = set(), []
     for o in out:
         key = (kgraph.normalise(o["domain"]), kgraph.normalise(o["title"]))

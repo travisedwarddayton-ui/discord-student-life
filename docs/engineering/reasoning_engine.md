@@ -163,6 +163,84 @@ questions from the pathway stage mark right or wrong and cannot say why. Both
 numbers are reported rather than averaged, because the honest claim is about
 the first kind.
 
+## What it reaches, measured
+
+The claim "it diagnoses Security+" was worth a number, and the number was
+embarrassing. REACH is the share of the exam's SCORED CONTENT with at least one
+question able to name the broken step, weighted by CompTIA's own domain
+weightings and, within a domain, by the fraction of its objectives covered. A
+domain worth 28% with a third of its objectives covered earns 9.3, not 28.
+
+| | reach | schemes | diagnosable questions |
+|---|---|---|---|
+| before | **17%** | 6 | 15 |
+| after | **80%** | 43 | 358 |
+
+Three domains out of five had reached zero. `ops/build_room.py <guide> <room>`
+drives the build to convergence and prints the table; `--report` measures
+without building.
+
+What moved it, in order of size:
+
+* **the cap on schemes was the ceiling on the product.** `MAX_AXES = 6` was
+  applied to the whole guide, not to a passage, with the comment "a guide that
+  appears to name thirty is a guide being misread". SY0-701 names forty-three.
+  Six were kept and the rest of the exam had nothing to reason over. It is now
+  six *per passage*, which is the cap that catches a misread page.
+* **objectives multiplied instead of converging.** Repeated runs took SY0-701
+  from 32 to 55 objectives for an exam that states about 28, because the model
+  returned "Explain appropriate incident response activities" on one pass and
+  the same sentence with a full stop on the next, a wrapped line put a newline
+  inside a third, and sub-bullets like "Alerting" and "Archiving" were being
+  read as objectives in their own right. Titles are now cleaned before they
+  become an id, and a guide that numbers its objectives is believed about which
+  statements are objectives. 19, stable from the first round.
+* **schemes were not attaching to their objectives.** A scheme found one chunk
+  after its heading attached to nothing, and an objective with no question
+  counts as unreached however well the engine could teach it. Attachment now
+  walks back to the last objective at or before the scheme, which is how these
+  guides are laid out. That alone took reach from 53% to 71%.
+* **and where a passage lists several headings together** — which is how
+  Domain 4 is set out — position says every scheme in it belongs to the last
+  heading, so "incident response process" landed under "use data sources to
+  support an investigation". Among objectives sharing a passage, the one whose
+  subject the scheme's name actually matches wins, with the phrasing common to
+  all objectives discounted. 71% to 80%.
+
+`ops/reattach.py` applies the ownership rule to questions already written, so
+a board does not have to be regenerated to benefit. It has `--dry-run`.
+
+Five objectives out of nineteen are still unreached, in Security Operations,
+Security Architecture and General Security Concepts. They are listed rather
+than averaged away, because 80% is a claim about four fifths of an exam and
+says nothing about the fifth.
+
+## Does it help? The instrument, not the answer
+
+Everything above measures whether the engine does what it says. None of it is
+evidence that a student learns more, and a sentence can be correct,
+well-grounded and make no difference to anybody.
+
+So half the confusions have the diagnosis withheld. `app/experiment.py`:
+
+* **assignment is per student per scheme**, not per question. Randomising per
+  question contaminates immediately, because a student told about control types
+  carries it into the very next control-types question. This way the comparison
+  is between arms *within* a student.
+* **the outcome is the next question on that same scheme** — not the same
+  question again, which measures memory of an answer.
+* **both arms get marked, get the answer, and get the passage.** The withheld
+  arm gets what every other certification tool gives; the told arm gets one
+  extra sentence.
+
+`ops/measure_impact.py` reports it, and reports "not enough yet" rather than a
+number until there are 12 outcomes in the smaller arm. `tests/impact_estimator.py`
+checks the arithmetic on fixtures — fixtures, not students, and they say nothing
+about whether the thing works.
+
+**The instrument is live and recording. It has no data, because it has no
+students.** That is the honest state of the question.
+
 ## The one question
 
 `tests/diagnoses_report.py` prints real questions, a real wrong option, the

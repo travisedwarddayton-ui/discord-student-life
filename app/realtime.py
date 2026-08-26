@@ -21,7 +21,7 @@ import uuid
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from . import answer, config, diagnose, identity, store
+from . import answer, config, experiment, identity, store
 from . import pathway as pathway_mod
 from .classroom import Classroom, Member, Stage
 
@@ -267,12 +267,16 @@ async def _handle(room: Classroom, member: Member, msg: dict, ws: WebSocket) -> 
         # The diagnosis is a lookup, not a generation: everything it needs was
         # decided offline. So it costs nothing to attach it here, and it
         # arrives with the verdict rather than after a wait.
-        why = ({} if correct else
-               await asyncio.to_thread(diagnose.diagnose, scope_for(room),
-                                       quest_id, chosen))
+        # Half the confusions are held back, per student per scheme, so the
+        # difference the diagnosis makes can be measured rather than assumed.
+        # See app/experiment.py; both arms still get the answer and the
+        # passage, which is what every other study tool gives.
+        steps = ([] if correct else
+                 await asyncio.to_thread(experiment.steps_to_show, scope_for(room),
+                                         member.id, quest_id, chosen))
         await ws.send_text(json.dumps({
             "event": "quest_marked", "quest_id": quest_id, "correct": correct,
-            "helped": row["helped"], "diagnosis": why.get("steps", []),
+            "helped": row["helped"], "diagnosis": steps,
             "answer": quest["answer"], "why": quest["why"],
             "chunk_id": quest["chunk_id"],
             "span": [quest["span_start"], quest["span_end"]],

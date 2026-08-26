@@ -28,6 +28,7 @@ rather than shipping one that does not hold.
 from __future__ import annotations
 
 import json
+import os
 import re
 from typing import Any, TypedDict
 
@@ -35,9 +36,16 @@ from langgraph.graph import END, START, StateGraph
 
 from . import config, kgraph, llm, store
 
-# How many axes a guide is allowed to state. A guide that appears to name
-# thirty is a guide being misread.
-MAX_AXES = 6
+# How many schemes ONE PASSAGE is allowed to state. A single page that appears
+# to name six is a page being misread, and this is the cap that catches it.
+MAX_AXES_PER_PASSAGE = 6
+# How many a whole guide may state. This used to be the same number, applied to
+# the guide, and it was the ceiling on the entire product: SY0-701 states its
+# schemes across twenty pages, six were kept, and the board could reach 34% of
+# the exam's scored content because the rest of the exam had no scheme to reason
+# over. A certification guide naming thirty classification schemes is not being
+# misread; it is a certification guide.
+MAX_AXES = int(os.environ.get("ACC_MAX_AXES", "60"))
 MAX_VALUES = 12
 
 AXES = """This is part of a certification exam guide.
@@ -159,7 +167,7 @@ async def axes(state: ChainState) -> ChainState:
                                    max_tokens=1400))
         except Exception:
             continue
-        for a in parsed.get("axes", [])[:MAX_AXES]:
+        for a in parsed.get("axes", [])[:MAX_AXES_PER_PASSAGE]:
             name = str(a.get("name") or "").strip().lower()
             values = [str(v).strip() for v in (a.get("values") or []) if str(v).strip()]
             if not name or len(name) > 40 or len(values) < 2:
@@ -259,6 +267,24 @@ async def attest(state: ChainState) -> ChainState:
     return state
 
 
+def _useful(labels: list[dict]) -> list[dict]:
+    """Labels that could actually produce a diagnosis, and no others."""
+    by_quest: dict[str, dict[str, list]] = {}
+    for lab in labels:
+        by_quest.setdefault(lab["quest_id"], {}).setdefault(lab["axis"], []).append(lab)
+
+    kept = []
+    for axes_here in by_quest.values():
+        for on_axis in axes_here.values():
+            answer = next((l for l in on_axis if l["role"] == "answer"), None)
+            if answer is None:
+                continue                     # nothing to be wrong against
+            if not any(l["value"] != answer["value"] for l in on_axis):
+                continue                     # every option is the same value
+            kept.extend(on_axis)
+    return kept
+
+
 def commit(state: ChainState) -> ChainState:
     scope = state["scope"]
     store.upsert_axes([{
@@ -269,12 +295,21 @@ def commit(state: ChainState) -> ChainState:
         "created_at": store.now(),
     } for a in state.get("axes", [])])
 
+    # A label is only worth storing if it can end up in a diagnosis, which
+    # means its scheme carries the answer AND some option that differs from the
+    # answer on it. Labelling questions after the fact produces plenty that
+    # cannot: one recall question came out with its answer on "encryption
+    # level" and both distractors on "vulnerability type", so the two sides
+    # never met and no step could be named. Nothing wrong is said as a result
+    # — diagnose stays silent — but the question is counted as covered when it
+    # is not, and a coverage number that counts questions it cannot explain is
+    # the one number here nobody should trust.
     rows = [{
         "label_id": store.stable_id(scope, lab["quest_id"], lab["option"], lab["axis"]),
         "scope": scope, "quest_id": lab["quest_id"], "option": lab["option"][:400],
         "role": lab["role"], "axis": lab["axis"], "value": lab["value"],
         "chunk_id": lab["chunk_id"], "created_at": store.now(),
-    } for lab in state.get("kept", [])]
+    } for lab in _useful(state.get("kept", []))]
     store.upsert_labels(rows)
     store.refresh_catalog()
 
@@ -398,9 +433,86 @@ Use only what this passage supports:
 %s"""
 
 
+# Words that appear in the way an objective is phrased rather than in what it
+# is about. "Explain appropriate incident response activities" and "Given a
+# scenario, use data sources to support an investigation" share the scaffolding
+# and nothing else, and it is the rest that says which one a scheme belongs to.
+_SCAFFOLDING = {
+    "explain", "given", "a", "an", "the", "scenario", "compare", "contrast",
+    "summarize", "summarise", "describe", "identify", "importance", "various",
+    "appropriate", "common", "of", "and", "to", "in", "for", "with", "use",
+    "using", "implement", "apply", "types", "type", "concepts", "elements",
+    "activities", "different", "related", "purpose", "analyze", "analyse",
+    "support", "this", "its", "their", "or", "on", "at", "by", "from",
+}
+
+
+def _topic_words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]+", (text or "").lower())
+            if len(w) > 2 and w not in _SCAFFOLDING}
+
+
+def owning_objective(axis_row: dict, objectives: list[dict],
+                     order: dict) -> dict | None:
+    """The objective a scheme is stated under.
+
+    Position is the first rule: a guide states a heading and then the bullets
+    belonging to it, so the last objective at or before the scheme owns it.
+    That is enough until a passage opens with several headings listed together
+    and then all of their content, which is how SY0-701 sets out Domain 4. Then
+    every scheme in the passage sits after all three headings, position says
+    they all belong to the last one, and "incident response process" ends up
+    under "use data sources to support an investigation".
+
+    So among the objectives in the same passage, the one whose subject matter
+    the scheme's name actually matches wins. "incident response process" and
+    "Explain appropriate incident response activities" share "incident" and
+    "response"; the phrasing they share with every other objective is
+    discounted. A tie, or nothing in common, falls back to position, which is
+    the answer that needs no interpretation.
+
+    Nothing before the first objective attaches to anything. Reaching backwards
+    past the start to find an owner is how every question once came to claim it
+    was Security Operations.
+    """
+    def at(chunk_id: str, offset: int) -> tuple[int, int]:
+        return (order.get(chunk_id, -1), offset)
+
+    here = at(axis_row["chunk_id"], int(axis_row["span_start"] or 0))
+    if here[0] < 0:
+        return None
+
+    laid_out = sorted(objectives,
+                      key=lambda o: at(o["chunk_id"], int(o["span_start"] or 0)))
+    by_position = None
+    for o in laid_out:
+        if at(o["chunk_id"], int(o["span_start"] or 0)) <= here:
+            by_position = o
+        else:
+            break
+    if by_position is None:
+        return None
+
+    same_passage = [o for o in laid_out if o["chunk_id"] == axis_row["chunk_id"]]
+    if len(same_passage) < 2:
+        return by_position
+
+    wanted = _topic_words(axis_row["name"])
+    scored = sorted(((len(wanted & _topic_words(o["title"])), o)
+                     for o in same_passage), key=lambda pair: -pair[0])
+    best, runner = scored[0], scored[1]
+    if best[0] and best[0] > runner[0]:
+        return best[1]
+    return by_position
+
+
 async def scenarios(scope: str, doc_id: str, per_axis: int = 3,
                     on_progress=None) -> dict:
     """Write scenario questions along each scheme the guide states.
+
+    `per_axis` is a target rather than an increment: a scheme that already has
+    that many questions is skipped, so calling this repeatedly fills the gaps
+    and then stops.
 
     Every question arrives already labelled, because the scheme and its values
     are what it was built from. Nothing needs classifying afterwards, and there
@@ -416,16 +528,30 @@ async def scenarios(scope: str, doc_id: str, per_axis: int = 3,
     # question to an objective read from the SAME passage is the only honest
     # link available; pinning them all to the first objective on the board made
     # every question claim to be Security Operations, which none of them were.
-    by_chunk = {}
-    for o in board["objectives"]:
-        by_chunk.setdefault(o["chunk_id"], o)
+    # Where each passage sits in the guide, taken from the passage's own
+    # ordinal rather than from the order the store happened to return them in.
+    order = {c["chunk_id"]: int(c.get("ordinal") or 0)
+             for c in store.chunks_for(scope, doc_id)}
+    objectives = board["objectives"]
+
     written, dropped = [], 0
+
+    # How many questions each scheme already carries. Without this a caller
+    # driving to convergence never converges: every pass writes another three
+    # per scheme, all of them genuinely different, and the board grows by a
+    # hundred questions a round until somebody notices.
+    have: dict[str, set] = {}
+    for quest_id in store.labelled_quests(scope):
+        for lab in store.labels_for(scope, quest_id):
+            have.setdefault(lab["axis"], set()).add(quest_id)
 
     for axis in axes_rows:
         values = json.loads(axis["values"])
         if len(values) < 3:
             dropped += 1
             continue          # two values cannot be wrong in more than one way
+        if len(have.get(axis["name"], ())) >= per_axis:
+            continue          # this scheme is already covered
         passage = store.chunk_text(scope, axis["chunk_id"])
         if on_progress:
             on_progress({"state": "writing", "axis": axis["name"]})
@@ -453,7 +579,7 @@ async def scenarios(scope: str, doc_id: str, per_axis: int = 3,
                 dropped += 1
                 continue
 
-            objective = by_chunk.get(axis["chunk_id"])
+            objective = owning_objective(axis, objectives, order)
             quest_id = store.stable_id(scope, axis["name"], prompt)
             wrong = sorted(w_vals)[:3]
             store.upsert_quests([{

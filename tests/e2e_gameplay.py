@@ -29,7 +29,15 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app import api, classroom, config, identity, store  # noqa: E402
+from app import api, classroom, config, diagnose, experiment, identity, store  # noqa: E402
+
+# Half the confusions have the diagnosis withheld so its effect can be measured
+# (app/experiment.py), and whether this test's member falls in that half is a
+# hash. Left on, the checks below would pass or fail depending on the member id,
+# which is the definition of a flaky test. So the experiment is off here and the
+# engine's own behaviour is what gets checked; that the withholding works, and
+# that the two arms actually differ, is tests/impact_estimator.py.
+experiment.RUNNING = False
 
 # The room whose board to play. Defaults to the Security+ one, because that is
 # the board the reasoning engine is built against; pass another as argv[1].
@@ -165,15 +173,15 @@ def main() -> int:
                 # attempt tally read 4 and the failure look like a marking bug.
                 if cand["quest_id"] == first["quest_id"]:
                     continue
-                labs = store.labels_for(SCOPE, cand["quest_id"])
-                if not labs:
-                    continue
-                # A real distractor, not an invented string: the engine is
-                # deliberately silent about options nobody offered.
-                answer = next(lab["value"] for lab in labs if lab["role"] == "answer")
-                other = next((lab["option"] for lab in labs
-                              if lab["role"] != "answer" and lab["value"] != answer),
-                             None)
+                # A real distractor that actually produces a diagnosis. Not an
+                # invented string, since the engine is deliberately silent
+                # about options nobody offered; and not merely a labelled
+                # question, since a question can carry labels whose schemes
+                # never meet and so can never name a step.
+                other = next(
+                    (lab["option"] for lab in store.labels_for(SCOPE, cand["quest_id"])
+                     if diagnose.diagnose(SCOPE, cand["quest_id"],
+                                          lab["option"])["explained"]), None)
                 if other:
                     picked = (cand, other)
                     break

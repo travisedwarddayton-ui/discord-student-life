@@ -68,9 +68,27 @@ def _article(word: str) -> str:
 
 def _singular(axis: str) -> str:
     """Guides name their schemes in the plural — "security controls", "control
-    types" — and a sentence about one option needs the singular."""
+    categories" — and a sentence about one option needs the singular.
+
+    Chopping the trailing "s" is enough until the guide says "categories", and
+    then a student is told they chose "a managerial control categorie", which
+    undoes in one word the impression that anything here was built carefully.
+    The words that need more than a chop are ordinary English, so they are
+    handled as ordinary English rather than listed.
+    """
     axis = axis.strip()
-    return axis[:-1] if axis.endswith("s") and not axis.endswith("ss") else axis
+    head, _, last = axis.rpartition(" ")
+    word = last or axis
+
+    if word.endswith(("ss", "sis", "us")) or not word.endswith("s"):
+        return axis                          # analysis, access, status, testing
+    if word.endswith("ies") and len(word) > 4:
+        word = word[:-3] + "y"               # categories -> category
+    elif word.endswith(("ses", "xes", "zes", "ches", "shes")):
+        word = word[:-2]                     # processes -> process
+    else:
+        word = word[:-1]                     # actors -> actor
+    return f"{head} {word}".strip() if head else word
 
 
 def pattern(scope: str, member_id: str) -> dict:
